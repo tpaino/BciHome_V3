@@ -6,13 +6,22 @@ import { ModalDialog } from './ModalDialog';
 export const UnlockCelebrationModal: React.FC = () => {
   const {
     isCelebrationModalOpen,
+    hasCompletedInitialArchetype,
+    activeTab,
     closeCelebrationModal,
     goToExploreFromCelebration,
     compatibleProperties,
     metrics,
   } = useApp();
 
-  if (!isCelebrationModalOpen) return null;
+  // Nunca renderizar mientras el usuario está definiendo su Hogar Ideal o sin arquetipo inicial completado
+  if (
+    !isCelebrationModalOpen ||
+    !hasCompletedInitialArchetype ||
+    activeTab === 'mi-casa'
+  ) {
+    return null;
+  }
 
   const isCoveredReason = metrics.unlockReason === 'compatible_property_covered';
   const is100Percent = metrics.savingsProgress >= 100;
@@ -34,40 +43,38 @@ export const UnlockCelebrationModal: React.FC = () => {
       title=""
     >
       <div className="text-center py-2 space-y-4">
-        {/* Ícono de celebración Bci */}
-        <div className="mx-auto w-16 h-16 rounded-2xl bg-[var(--green-20)] border border-[var(--green-60)] text-[var(--green-dark)] flex items-center justify-center shadow-xs">
+        <div className="mx-auto w-16 h-16 rounded-2xl bg-[var(--green-normal)] text-white flex items-center justify-center shadow-sm">
           <Sparkles className="w-8 h-8" aria-hidden="true" />
         </div>
 
         <div className="space-y-1.5">
-          <span className="inline-flex items-center gap-1 px-3 py-0.5 rounded-full text-xs font-bold bg-[var(--green-20)] text-[var(--green-dark)]">
+          <span className="inline-flex items-center gap-1 px-3 py-0.5 rounded-full bci-micro font-bold bg-[var(--green-20)] text-[var(--green-dark)] border border-[var(--green-normal)]">
             <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
-            Hito desbloqueado
+            <span>Hito desbloqueado</span>
           </span>
-          <h2 className="text-xl font-bold text-[var(--gray-dark)] leading-tight">
+          <h2 className="bci-title-section text-[var(--gray-dark)]">
             {title}
           </h2>
-          <p className="text-sm text-[var(--gray-semidark)] leading-relaxed max-w-xs mx-auto">
+          <p className="bci-secondary text-[var(--gray-semidark)] max-w-xs mx-auto">
             {subtitle}
           </p>
         </div>
 
-        {/* Tarjeta con dato concreto */}
-        <div className="rounded-2xl bg-[var(--gray-light)] border border-[var(--gray-semilight)] p-3.5 flex items-center justify-between text-left">
+        <div className="rounded-2xl bg-[var(--surface-page)] border border-[var(--border-card)] p-3.5 flex items-center justify-between text-left">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-[var(--blue-20)] text-[var(--blue-dark)] flex items-center justify-center shrink-0">
+            <div className="w-10 h-10 rounded-xl bg-[var(--blue-normal)] text-white flex items-center justify-center shrink-0">
               <Store className="w-5 h-5" aria-hidden="true" />
             </div>
             <div>
-              <p className="text-xs text-[var(--gray-semidark)] font-medium">
-                Propiedades para ti
+              <p className="bci-micro text-[var(--gray-semidark)] font-bold">
+                HomeMarket activo
               </p>
-              <p className="text-sm font-bold text-[var(--gray-dark)]">
-                {compatibleProperties.length} casas compatibles
+              <p className="bci-secondary font-bold text-[var(--gray-dark)]">
+                {compatibleProperties.length} propiedades listas
               </p>
             </div>
           </div>
-          <span className="text-xs font-bold text-[var(--green-dark)] bg-[var(--green-20)] px-2.5 py-1 rounded-full">
+          <span className="bci-micro font-bold text-white bg-[var(--green-normal)] px-2.5 py-1 rounded-full">
             Listas
           </span>
         </div>

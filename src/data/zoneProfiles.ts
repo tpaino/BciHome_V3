@@ -41,12 +41,12 @@ export const ZONE_PROFILES: Record<ZoneProfileKey, ZoneProfile> = {
   },
   'sur-oriente-familiar': {
     key: 'sur-oriente-familiar',
-    name: 'Sur-Oriente Residencial y Familiar (La Florida, Puente Alto)',
+    name: 'Sur-Oriente Residencial y Familiar (La Florida, Peñalolén, Puente Alto)',
     accentHex: '#1B7F37',
     secondaryHex: '#EBF6EE',
     bgGradient: ['#EBF5ED', '#FFFFFF'],
     motifs: ['Condominios cerrados', 'Antejardines', 'Vista a la Cordillera'],
-    communes: ['La Florida', 'Puente Alto'],
+    communes: ['La Florida', 'Peñalolén', 'Puente Alto'],
   },
   'costa-valparaiso': {
     key: 'costa-valparaiso',
@@ -144,7 +144,7 @@ export function getZoneProfileKey(commune: string, region: string): ZoneProfileK
   }
 
   // Sur-oriente familiar
-  if (['la florida', 'puente alto'].includes(c)) {
+  if (['la florida', 'peñalolén', 'penalolen', 'puente alto'].includes(c)) {
     return 'sur-oriente-familiar';
   }
 
@@ -152,7 +152,7 @@ export function getZoneProfileKey(commune: string, region: string): ZoneProfileK
   if (
     r.includes('valparaíso') ||
     r.includes('valparaiso') ||
-    ['valparaíso', 'valparaiso', 'viña del mar', 'concón', 'quilpué', 'villa alemana', 'limache', 'olmué'].includes(c)
+    ['valparaíso', 'valparaiso', 'viña del mar', 'concón', 'puchuncaví', 'puchuncavi', 'quilpué', 'villa alemana', 'limache', 'olmué'].includes(c)
   ) {
     return 'costa-valparaiso';
   }

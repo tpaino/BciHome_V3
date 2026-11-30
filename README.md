@@ -25,7 +25,7 @@ Comprar la primera vivienda en Chile es un proceso complejo y estresante: los us
 
 ### Enlace al sitio publicado (GitHub Pages)
 Puedes probar la aplicación directamente desde el navegador (móvil o escritorio) en:
-👉 **[https://besfamillem.github.io/bci-home/](https://besfamillem.github.io/bci-home/)**
+👉 **[https://tpaino.github.io/BciHome_V3/](https://tpaino.github.io/BciHome_V3/)**
 
 > **Avisos importantes:**
 > - **Prototipo demostrativo · Datos ficticios · No es un sitio oficial de Bci:** Esta aplicación es un prototipo interactivo para fines de prueba, evaluación de experiencia de usuario y validación de concepto. No realiza transacciones financieras reales ni se conecta a cuentas bancarias reales.

@@ -6,52 +6,39 @@ export interface BciLogoProps {
   variant?: 'light' | 'dark';
 }
 
+/**
+ * Logotipo oficial de BciHome almacenado en `public/brand/bci-home-logo.png`,
+ * respetando `import.meta.env.BASE_URL` (local y GitHub Pages).
+ */
 export const BciLogo: React.FC<BciLogoProps> = ({
   size = 'md',
   className = '',
   variant = 'light',
 }) => {
-  const base = (import.meta.env.BASE_URL || '/').replace(/\/$/, '');
-  const logoBlanco = `${base}/brand/logo_bci_blanco.svg`;
-  const logoPng = `${base}/brand/LOGO.png`;
-  const logoPng2x = `${base}/brand/LOGO@2x.png`;
-
-  // Proporción original del logo oficial (904 x 197 px, relación aprox 4.588:1)
-  const dimensions = {
-    sm: { width: 110, height: 24 },
-    md: { width: 128, height: 28 },
-    lg: { width: 165, height: 36 },
-    xl: { width: 220, height: 48 },
+  const heightClass = {
+    sm: 'h-[22px]',
+    md: 'h-[28px]',
+    lg: 'h-[34px]',
+    xl: 'h-[42px]',
   }[size];
 
-  // Si se requiere sobre fondo oscuro, usamos el logo oficial blanco de Bci
-  if (variant === 'dark') {
-    return (
-      <div className={`inline-flex items-center select-none ${className}`}>
-        <img
-          src={logoBlanco}
-          alt="Bci Home"
-          width={dimensions.width}
-          height={dimensions.height}
-          className="h-auto object-contain max-h-full"
-          loading="eager"
-          decoding="async"
-        />
-      </div>
-    );
-  }
+  const base = (import.meta.env.BASE_URL || '/').replace(/\/?$/, '/');
+  const logoSrc = `${base}brand/bci-home-logo.png`;
 
   return (
-    <div className={`inline-flex items-center select-none ${className}`}>
+    <div
+      className={`inline-flex items-center select-none ${className}`}
+      aria-label="BciHome"
+    >
       <img
-        src={logoPng}
-        srcSet={`${logoPng} 1x, ${logoPng2x} 2x`}
-        alt="Bci Home"
-        width={dimensions.width}
-        height={dimensions.height}
-        className="h-auto object-contain max-h-full"
-        loading="eager"
+        src={logoSrc}
+        alt="BciHome"
+        width={944}
+        height={181}
         decoding="async"
+        className={`${heightClass} w-auto object-contain block ${
+          variant === 'dark' ? 'brightness-0 invert' : ''
+        }`}
       />
     </div>
   );

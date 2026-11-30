@@ -1,8 +1,12 @@
 import {
+  ActiveTargetProperty,
   DepositRecord,
   FinancialEvent,
   FinancialMetrics,
   HousingArchetype,
+  MatchBreakdownItem,
+  MonthlySavingsAssessment,
+  PreferenceImportance,
   PreferencePriority,
   PreferenceTag,
   PropertyListing,
@@ -10,10 +14,225 @@ import {
   ScoredProperty,
 } from '../types/app';
 import { MOCK_PROPERTIES } from '../data/mockProperties';
+import {
+  calculateDistanceKm,
+  COMMUNE_COORDS,
+  CommuneCoordEntry,
+  findChileLocationByName,
+  getCommuneCoord,
+  normalizeSearchText,
+} from '../data/chileLocations';
+
+export { calculateDistanceKm, COMMUNE_COORDS };
 
 export const DEFAULT_UF_CLP = 40000;
 export const DEFAULT_DOWN_PAYMENT_PERCENT = 20;
 export const DEFAULT_UNLOCK_THRESHOLD_PERCENT = 85;
+
+/**
+ * Pesos oficiales de compatibilidad BciHome (escala 0–100):
+ * - descartar: 1 / 100
+ * - none (no seleccionado): 35 / 100
+ * - opcional: 70 / 100
+ * - ideal: 100 / 100
+ */
+export const IMPORTANCE_SCORE_MAP: Record<PreferenceImportance, number> = {
+  descartar: 1,
+  none: 35,
+  opcional: 70,
+  ideal: 100,
+};
+
+export const PROPERTY_TYPE_LABELS: Record<PropertyType, string> = {
+  departamento: 'Departamento',
+  casa: 'Casa',
+  parcela: 'Parcela',
+  terreno: 'Terreno vacío',
+};
+
+/**
+ * Mapea cualquier valor de prioridad (actual o heredado de localStorage)
+ * al nuevo tipo canónico `PreferenceImportance`.
+ */
+export function normalizePreferenceImportance(
+  raw: unknown
+): PreferenceImportance {
+  if (typeof raw !== 'string') return 'none';
+  const v = raw.trim().toLowerCase();
+  if (v === 'ideal' || v === 'indispensable' || v === 'imprescindible') {
+    return 'ideal';
+  }
+  if (
+    v === 'opcional' ||
+    v === 'preferible' ||
+    v === 'me_gustaria' ||
+    v === 'extra'
+  ) {
+    return 'opcional';
+  }
+  if (v === 'descartar') {
+    return 'descartar';
+  }
+  return 'none';
+}
+
+/**
+ * Ciclo estándar de toques de BciHome (progresión ascendente):
+ * 0 (none) -> 1 (descartar) -> 2 (opcional) -> 3 (ideal) -> 4 (none).
+ */
+export function cyclePreferenceImportance(
+  current: PreferenceImportance
+): PreferenceImportance {
+  switch (current) {
+    case 'none':
+      return 'descartar';
+    case 'descartar':
+      return 'opcional';
+    case 'opcional':
+      return 'ideal';
+    case 'ideal':
+    default:
+      return 'none';
+  }
+}
+
+/**
+ * Devuelve el `PropertyType` correspondiente a una etiqueta de categoría 'tipo'.
+ */
+export function parsePropertyTypeLabel(label: string): PropertyType | null {
+  const lower = label.trim().toLowerCase();
+  if (lower.includes('departamento') || lower.includes('depto')) {
+    return 'departamento';
+  }
+  if (lower.includes('casa')) return 'casa';
+  if (lower.includes('parcela')) return 'parcela';
+  if (lower.includes('terreno')) return 'terreno';
+  return null;
+}
+
+/**
+ * Garantiza la regla de unicidad de vivienda Ideal:
+ * solo puede existir un tipo de propiedad en estado `ideal`.
+ * Si `preferredIdealType` pasa a `ideal`, cualquier otro tipo `ideal` baja a `opcional`.
+ */
+export function enforceSingleIdealPropertyType(
+  tags: PreferenceTag[],
+  preferredIdealType?: PropertyType
+): PreferenceTag[] {
+  let seenIdeal = false;
+  return tags.map((tag) => {
+    if (tag.category !== 'tipo') return tag;
+    const importance = normalizePreferenceImportance(tag.priority);
+    if (importance !== 'ideal') {
+      return { ...tag, priority: importance };
+    }
+    const tagType = parsePropertyTypeLabel(tag.label);
+    if (preferredIdealType) {
+      if (tagType === preferredIdealType) {
+        seenIdeal = true;
+        return { ...tag, priority: 'ideal' };
+      }
+      return { ...tag, priority: 'opcional' };
+    }
+    if (!seenIdeal) {
+      seenIdeal = true;
+      return { ...tag, priority: 'ideal' };
+    }
+    return { ...tag, priority: 'opcional' };
+  });
+}
+
+/**
+ * Aplica un toque a una tarjeta de tipo de vivienda respetando el ciclo
+ * `none -> opcional -> ideal -> descartar -> none` y la regla de unicidad de vivienda `ideal`.
+ */
+export function cyclePropertyTypeInTags(
+  tags: PreferenceTag[],
+  type: PropertyType
+): PreferenceTag[] {
+  const existing = tags.find(
+    (t) => t.category === 'tipo' && parsePropertyTypeLabel(t.label) === type
+  );
+  const currentImportance: PreferenceImportance = existing
+    ? normalizePreferenceImportance(existing.priority)
+    : 'none';
+  const nextImportance = cyclePreferenceImportance(currentImportance);
+
+  const withoutThis = tags.filter(
+    (t) => !(t.category === 'tipo' && parsePropertyTypeLabel(t.label) === type)
+  );
+
+  if (nextImportance === 'none') {
+    return withoutThis;
+  }
+
+  const nextTag: PreferenceTag = {
+    id: `tipo-${type}`,
+    label: PROPERTY_TYPE_LABELS[type],
+    category: 'tipo',
+    priority: nextImportance,
+  };
+
+  const combined = [...withoutThis, nextTag];
+  return nextImportance === 'ideal'
+    ? enforceSingleIdealPropertyType(combined, type)
+    : combined;
+}
+
+/**
+ * Extrae el mapa de importancia por cada tipo de vivienda desde `archetype.tags`.
+ */
+export function getPropertyTypeImportances(
+  archetype: HousingArchetype
+): Record<PropertyType, PreferenceImportance> {
+  const map: Record<PropertyType, PreferenceImportance> = {
+    departamento: 'none',
+    casa: 'none',
+    parcela: 'none',
+    terreno: 'none',
+  };
+
+  let hasAnyTypeTag = false;
+  for (const tag of archetype.tags) {
+    if (tag.category !== 'tipo') continue;
+    const pt = parsePropertyTypeLabel(tag.label);
+    if (!pt) continue;
+    hasAnyTypeTag = true;
+    map[pt] = normalizePreferenceImportance(tag.priority);
+  }
+
+  if (!hasAnyTypeTag && archetype.propertyType) {
+    map[archetype.propertyType] = 'ideal';
+  }
+
+  return map;
+}
+
+/**
+ * Indica si el arquetipo tiene al menos un tipo de vivienda definido como `ideal`.
+ * Un tipo marcado únicamente como `opcional` o `descartar` NO cuenta como vivienda Ideal.
+ */
+export function hasIdealPropertyType(archetype: HousingArchetype): boolean {
+  const typeImportances = getPropertyTypeImportances(archetype);
+  return (Object.values(typeImportances) as PreferenceImportance[]).includes(
+    'ideal'
+  );
+}
+
+/**
+ * Decaimiento progresivo por distancia para dormitorios y baños:
+ * - diff === 0 -> 100
+ * - diff === 1 -> 75
+ * - diff === 2 -> 45
+ * - diff >= 3 -> 15
+ */
+export function getRoomDistanceScore(actual: number, target: number): number {
+  const diff = Math.abs(actual - target);
+  if (diff === 0) return 100;
+  if (diff === 1) return 75;
+  if (diff === 2) return 45;
+  return 15;
+}
 
 /**
  * Formatea montos en Pesos Chilenos (CLP) con separador de miles '.' y sin decimales.
@@ -41,48 +260,285 @@ export function formatUF(ufAmount: number, decimals = 0): string {
 }
 
 /**
+ * Formatea una duración en meses a lenguaje natural en años y meses.
+ * Ejemplos:
+ * - 63 -> "5 años y 3 meses"
+ * - 12 -> "1 año"
+ * - 13 -> "1 año y 1 mes"
+ * - 7 -> "7 meses"
+ * - 0 -> "¡Pie alcanzado!"
+ */
+export function formatDurationYearsMonths(totalMonths: number | null): string {
+  if (totalMonths === null || !Number.isFinite(totalMonths) || totalMonths < 0) {
+    return 'Sin proyección';
+  }
+  const rounded = Math.ceil(totalMonths);
+  if (rounded === 0) {
+    return '¡Pie alcanzado!';
+  }
+  if (rounded < 12) {
+    return rounded === 1 ? '1 mes' : `${rounded} meses`;
+  }
+  const years = Math.floor(rounded / 12);
+  const remMonths = rounded % 12;
+  const yearsLabel = years === 1 ? '1 año' : `${years} años`;
+  if (remMonths === 0) {
+    return yearsLabel;
+  }
+  const monthsLabel = remMonths === 1 ? '1 mes' : `${remMonths} meses`;
+  return `${yearsLabel} y ${monthsLabel}`;
+}
+
+/**
+ * Calcula el monto mensual recomendado de ahorro según ingresos y gastos detectados.
+ * Para el perfil base ($2.500.000 ingresos / $1.600.000 gastos -> $900.000 margen), retorna $600.000.
+ */
+export function getRecommendedMonthlySavingsCLP(
+  monthlyIncomeCLP: number,
+  monthlyExpensesCLP: number
+): number {
+  const margin = Math.max(0, monthlyIncomeCLP - monthlyExpensesCLP);
+  if (margin <= 0) return 0;
+  const rawRecommended = Math.min(margin * (2 / 3), monthlyIncomeCLP * 0.24);
+  const rounded = Math.round(rawRecommended / 50000) * 50000;
+  return Math.max(50000, Math.min(margin, rounded));
+}
+
+/**
+ * Evalúa la salud financiera de la meta de ahorro mensual elegida por el usuario
+ * respecto a sus ingresos y margen disponible real (bajo / equilibrado / alto / supera ingresos).
+ */
+export function assessMonthlySavingsGoal(
+  monthlyGoalCLP: number,
+  monthlyIncomeCLP: number,
+  monthlyExpensesCLP: number
+): MonthlySavingsAssessment {
+  const safeGoal = Number.isFinite(monthlyGoalCLP)
+    ? Math.max(0, Math.round(monthlyGoalCLP))
+    : 0;
+  const safeIncome = Math.max(0, monthlyIncomeCLP);
+  const safeExpenses = Math.max(0, monthlyExpensesCLP);
+  const availableMarginCLP = Math.max(0, safeIncome - safeExpenses);
+  const remainingAfterSavingsCLP = availableMarginCLP - safeGoal;
+  const incomeRatioPercent =
+    safeIncome > 0 ? Math.round((safeGoal / safeIncome) * 100) : 0;
+  const recommendedCLP = getRecommendedMonthlySavingsCLP(
+    safeIncome,
+    safeExpenses
+  );
+
+  if (safeGoal <= 0) {
+    return {
+      tier: 'too_low',
+      monthlyGoalCLP: safeGoal,
+      monthlyIncomeCLP: safeIncome,
+      monthlyExpensesCLP: safeExpenses,
+      availableMarginCLP,
+      remainingAfterSavingsCLP,
+      incomeRatioPercent,
+      recommendedCLP,
+      canConfirm: false,
+      headline: 'Ingresa un monto mensual para comenzar',
+      message:
+        'Define cuánto quieres destinar cada mes a tu pie para proyectar tu plazo en años y meses.',
+    };
+  }
+
+  if (safeIncome > 0 && safeGoal > safeIncome) {
+    return {
+      tier: 'exceeds_income',
+      monthlyGoalCLP: safeGoal,
+      monthlyIncomeCLP: safeIncome,
+      monthlyExpensesCLP: safeExpenses,
+      availableMarginCLP,
+      remainingAfterSavingsCLP,
+      incomeRatioPercent,
+      recommendedCLP,
+      canConfirm: true,
+      headline: 'Supera tus ingresos registrados en Bci',
+      message: `Este monto supera tus ingresos detectados (${formatCLP(
+        safeIncome
+      )}). Puedes continuar si cuentas con ingresos externos o apoyo familiar.`,
+    };
+  }
+
+  const highThreshold =
+    availableMarginCLP > 0
+      ? Math.min(availableMarginCLP, Math.round(availableMarginCLP * (5 / 6)))
+      : 0;
+
+  if (safeGoal > highThreshold || safeGoal > availableMarginCLP) {
+    const exceedsMargin = safeGoal > availableMarginCLP;
+    return {
+      tier: 'too_high',
+      monthlyGoalCLP: safeGoal,
+      monthlyIncomeCLP: safeIncome,
+      monthlyExpensesCLP: safeExpenses,
+      availableMarginCLP,
+      remainingAfterSavingsCLP,
+      incomeRatioPercent,
+      recommendedCLP,
+      canConfirm: true,
+      headline: exceedsMargin
+        ? 'Compromete tus gastos básicos mensuales'
+        : 'Meta exigente con poco colchón mensual',
+      message: exceedsMargin
+        ? `Este monto supera tu margen disponible (${formatCLP(
+            availableMarginCLP
+          )}) y podría comprometer tus gastos base, aumentando el riesgo de abandonar la meta a mitad de camino.`
+        : `Destinar ${formatCLP(
+            safeGoal
+          )} al mes deja un margen muy acotado (${formatCLP(
+            Math.max(0, remainingAfterSavingsCLP)
+          )}) para emergencias o imprevistos, lo que eleva el riesgo de desistir.`,
+    };
+  }
+
+  const lowThreshold = Math.max(250000, Math.round(safeIncome * 0.1));
+  if (safeGoal < lowThreshold) {
+    return {
+      tier: 'too_low',
+      monthlyGoalCLP: safeGoal,
+      monthlyIncomeCLP: safeIncome,
+      monthlyExpensesCLP: safeExpenses,
+      availableMarginCLP,
+      remainingAfterSavingsCLP,
+      incomeRatioPercent,
+      recommendedCLP,
+      canConfirm: true,
+      headline: 'Todo aporte suma, pero el plazo será muy extenso',
+      message: `Este monto representa menos del 10% de tus ingresos (${incomeRatioPercent}%). Reunir el pie tomará bastante tiempo y quedarás más expuesto a alzas de mercado; si tu realidad lo permite, acércate a ${formatCLP(
+        recommendedCLP
+      )}/mes.`,
+    };
+  }
+
+  return {
+    tier: 'balanced',
+    monthlyGoalCLP: safeGoal,
+    monthlyIncomeCLP: safeIncome,
+    monthlyExpensesCLP: safeExpenses,
+    availableMarginCLP,
+    remainingAfterSavingsCLP,
+    incomeRatioPercent,
+    recommendedCLP,
+    canConfirm: true,
+    headline: 'Balance saludable entre velocidad y calidad de vida',
+    message: `Con ${formatCLP(
+      safeGoal
+    )} al mes avanzas a buen ritmo hacia tu pie manteniendo ${formatCLP(
+      Math.max(0, remainingAfterSavingsCLP)
+    )} libres sobre tus gastos base para disfrutar tu mes con tranquilidad.`,
+  };
+}
+
+/**
+ * Condición estricta del 100% del pie para habilitar "Solicitar evaluación Bci" en una vivienda específica.
+ */
+export function canRequestBciEvaluationForProperty(
+  currentSavingsCLP: number,
+  propertyDownPaymentCLP: number,
+  ufValueCLP = DEFAULT_UF_CLP
+): boolean {
+  if (
+    !Number.isFinite(currentSavingsCLP) ||
+    !Number.isFinite(propertyDownPaymentCLP) ||
+    propertyDownPaymentCLP <= 0 ||
+    ufValueCLP <= 0
+  ) {
+    return false;
+  }
+  const currentSavingsUF = currentSavingsCLP / ufValueCLP;
+  const requiredDownPaymentUF = propertyDownPaymentCLP / ufValueCLP;
+  return currentSavingsUF + 1e-6 >= requiredDownPaymentUF;
+}
+
+/**
  * Sincroniza los campos estructurados del arquetipo (`propertyType`, `communes`, `bedrooms`, `bathrooms`)
- * a partir de su lista de etiquetas (`tags`) para garantizar coherencia total entre Etiquetas y Chatbot.
+ * a partir de su lista de etiquetas (`tags`) normalizadas al sistema `PreferenceImportance`.
  */
 export function syncArchetypeFromTags(
   current: HousingArchetype,
-  tags: PreferenceTag[]
+  rawTags: Array<
+    Omit<PreferenceTag, 'priority'> & { priority: PreferencePriority }
+  >
 ): HousingArchetype {
-  let propertyType: PropertyType | null = null;
-  const communes: string[] = [];
-  let region = current.region || 'Región Metropolitana';
+  const normalizedTags: PreferenceTag[] = enforceSingleIdealPropertyType(
+    rawTags
+      .map((t) => ({
+        ...t,
+        priority: normalizePreferenceImportance(t.priority),
+      }))
+      .filter((t) => t.priority !== 'none')
+  );
+
+  let idealPropertyType: PropertyType | null = null;
+  let opcionalPropertyType: PropertyType | null = null;
+  const idealCommunes: string[] = [];
+  const opcionalCommunes: string[] = [];
+  let region = '';
   let bedrooms: number | null = null;
   let bathrooms: number | null = null;
 
-  const knownRegions = ['Región Metropolitana', 'Valparaíso', 'Biobío', 'Otra región'];
+  const knownRegions = [
+    'Región Metropolitana',
+    'Valparaíso',
+    'Biobío',
+    'Otra región',
+  ];
 
-  for (const tag of tags) {
+  for (const tag of normalizedTags) {
     const lower = tag.label.toLowerCase();
     if (tag.category === 'tipo') {
-      if (lower.includes('departamento')) propertyType = 'departamento';
-      else if (lower.includes('casa')) propertyType = 'casa';
-      else if (lower.includes('parcela')) propertyType = 'parcela';
-      else if (lower.includes('terreno')) propertyType = 'terreno';
+      const pt = parsePropertyTypeLabel(tag.label);
+      if (!pt) continue;
+      if (tag.priority === 'ideal') {
+        idealPropertyType = pt;
+      } else if (tag.priority === 'opcional' && !opcionalPropertyType) {
+        opcionalPropertyType = pt;
+      }
     } else if (tag.category === 'ubicacion') {
+      if (tag.priority === 'descartar') continue;
       const matchedRegion = knownRegions.find(
         (r) => r.toLowerCase() === lower
       );
       if (matchedRegion) {
         region = matchedRegion;
-      } else if (!communes.includes(tag.label)) {
-        communes.push(tag.label);
+      } else {
+        const locMeta = findChileLocationByName(tag.label);
+        if (!region && locMeta?.region) {
+          region = locMeta.region;
+        }
+        if (tag.priority === 'ideal') {
+          if (!idealCommunes.includes(tag.label)) idealCommunes.push(tag.label);
+        } else if (tag.priority === 'opcional') {
+          if (
+            !idealCommunes.includes(tag.label) &&
+            !opcionalCommunes.includes(tag.label)
+          ) {
+            opcionalCommunes.push(tag.label);
+          }
+        }
       }
     } else if (tag.category === 'interior') {
+      if (tag.priority === 'descartar') continue;
       if (lower.includes('1 dormitorio')) bedrooms = 1;
       else if (lower.includes('2 dormitorios')) bedrooms = 2;
       else if (lower.includes('3 dormitorios')) bedrooms = 3;
-      else if (lower.includes('4 o más dormitorios')) bedrooms = 4;
+      else if (lower.includes('4 o más dormitorios') || lower.includes('4 dormitorios'))
+        bedrooms = 4;
+      else if (lower.includes('5 dormitorios')) bedrooms = 5;
 
       if (lower.includes('1 baño')) bathrooms = 1;
       else if (lower.includes('2 baños')) bathrooms = 2;
-      else if (lower.includes('3 o más baños')) bathrooms = 3;
+      else if (lower.includes('3 o más baños') || lower.includes('3 baños'))
+        bathrooms = 3;
+      else if (lower.includes('4 baños')) bathrooms = 4;
     }
   }
+
+  const propertyType = idealPropertyType ?? opcionalPropertyType;
+  const communes = [...idealCommunes, ...opcionalCommunes];
 
   return {
     ...current,
@@ -91,7 +547,7 @@ export function syncArchetypeFromTags(
     communes,
     bedrooms,
     bathrooms,
-    tags,
+    tags: normalizedTags,
   };
 }
 
@@ -100,7 +556,9 @@ export function syncArchetypeFromTags(
  * Respeta exactamente 4.500 UF para el arquetipo demostrativo base (Departamento 2D/2B en Ñuñoa)
  * y recalcula dinámicamente ante cualquier cambio de comuna, tipo de propiedad o características.
  */
-export function calculateArchetypeEstimatedUF(archetype: HousingArchetype): number {
+export function calculateArchetypeEstimatedUF(
+  archetype: HousingArchetype
+): number {
   if (
     archetype.customEstimatedPriceUF &&
     archetype.customEstimatedPriceUF > 0
@@ -108,8 +566,22 @@ export function calculateArchetypeEstimatedUF(archetype: HousingArchetype): numb
     return archetype.customEstimatedPriceUF;
   }
 
-  const propType = archetype.propertyType || 'departamento';
-  const primaryCommune = archetype.communes[0] || 'Ñuñoa';
+  // Sin tipo de vivienda Ideal definido aún (ej. vacío, 1 toque "Descartar" o 2 toques "Opcional") -> 0 UF
+  if (!archetype.propertyType || !hasIdealPropertyType(archetype)) {
+    return 0;
+  }
+
+  const propType = archetype.propertyType;
+  const rawPrimaryLocation = archetype.communes[0] || archetype.region || '';
+  const resolvedLoc = rawPrimaryLocation
+    ? findChileLocationByName(rawPrimaryLocation)
+    : undefined;
+  const primaryCommune =
+    resolvedLoc?.kind === 'Barrio' && resolvedLoc.parentComuna
+      ? resolvedLoc.parentComuna
+      : resolvedLoc?.kind === 'Región'
+      ? resolvedLoc.region.replace(/^Región\s+(de\s+la\s+|del\s+|de\s+)/i, '')
+      : rawPrimaryLocation;
   const beds = archetype.bedrooms ?? (propType === 'terreno' ? 0 : 2);
   const baths = archetype.bathrooms ?? (propType === 'terreno' ? 0 : 2);
 
@@ -128,33 +600,45 @@ export function calculateArchetypeEstimatedUF(archetype: HousingArchetype): numb
   // Precios base en UF según comuna / región
   const communeBaseUF: Record<string, number> = {
     vitacura: 7200,
+    'lo barnechea': 7400,
     'las condes': 6200,
+    'la reina': 5400,
     providencia: 5200,
     ñuñoa: 4300,
     'la florida': 3900,
     macul: 3500,
     'santiago centro': 3100,
     'puente alto': 3450,
+    'viña del mar': 4100,
+    concón: 4600,
     valparaíso: 3300,
+    concepción: 3750,
+    'san pedro de la paz': 3950,
     biobío: 3600,
+    'la serena': 3600,
+    antofagasta: 4100,
+    temuco: 3500,
+    'puerto montt': 3550,
+    valdivia: 3800,
     'otras comunas': 3800,
   };
 
   const communeKey = primaryCommune.toLowerCase();
   let baseUF = communeBaseUF[communeKey] ?? 4000;
 
-  if (archetype.region === 'Valparaíso' && !communeBaseUF[communeKey]) {
+  const regionNorm = normalizeSearchText(resolvedLoc?.region || archetype.region || '');
+  if (regionNorm.includes('valparaiso') && !communeBaseUF[communeKey]) {
     baseUF = 3350;
-  } else if (archetype.region === 'Biobío' && !communeBaseUF[communeKey]) {
+  } else if (regionNorm.includes('biobio') && !communeBaseUF[communeKey]) {
     baseUF = 3650;
   }
 
-  // Factor por tipo de propiedad
+  // Factor por tipo de propiedad (terreno vacío con referencia realista del mercado chileno)
   const typeMultiplier: Record<PropertyType, number> = {
     departamento: 1.0,
     casa: 1.12,
     parcela: 1.18,
-    terreno: 0.62,
+    terreno: 0.72,
   };
 
   let estimated = baseUF * typeMultiplier[propType];
@@ -166,9 +650,11 @@ export function calculateArchetypeEstimatedUF(archetype: HousingArchetype): numb
     estimated += (baths - 2) * 180;
   }
 
-  // Ajuste moderado por características exteriores indispensables
+  // Ajuste moderado por características exteriores ideales
   const exteriorCount = archetype.tags.filter(
-    (t) => t.category === 'exterior' && t.priority === 'indispensable'
+    (t) =>
+      t.category === 'exterior' &&
+      normalizePreferenceImportance(t.priority) === 'ideal'
   ).length;
   estimated += exteriorCount * 90;
 
@@ -193,11 +679,16 @@ export function buildArchetypeSummaryText(archetype: HousingArchetype): string {
       : archetype.propertyType === 'parcela'
       ? 'una parcela'
       : archetype.propertyType === 'terreno'
-      ? 'un terreno urbanizado'
-      : 'un departamento';
+      ? 'un terreno vacío'
+      : archetype.propertyType === 'departamento'
+      ? 'un departamento'
+      : 'tu próximo hogar';
 
   const roomsParts: string[] = [];
-  if (archetype.propertyType !== 'terreno') {
+  if (
+    archetype.propertyType === 'departamento' ||
+    archetype.propertyType === 'casa'
+  ) {
     if (archetype.bedrooms) {
       roomsParts.push(
         `${archetype.bedrooms} ${
@@ -217,17 +708,19 @@ export function buildArchetypeSummaryText(archetype: HousingArchetype): string {
 
   const locationText =
     archetype.communes.length > 0
-      ? ` en ${archetype.communes.join(' o ')}`
+      ? ` en ${archetype.communes.slice(0, 3).join(', ')}`
       : archetype.region
       ? ` en ${archetype.region}`
       : '';
 
   const extraTags = archetype.tags
-    .filter(
-      (t) =>
-        t.category === 'conectividad' ||
-        (t.category === 'exterior' && t.priority !== 'opcional')
-    )
+    .filter((t) => {
+      const imp = normalizePreferenceImportance(t.priority);
+      return (
+        (t.category === 'conectividad' || t.category === 'exterior') &&
+        (imp === 'ideal' || imp === 'opcional')
+      );
+    })
     .slice(0, 2)
     .map((t) => t.label.toLowerCase());
 
@@ -262,7 +755,10 @@ export interface AlmostMatchingProperty {
   property: PropertyListing;
   missingTag: PreferenceTag;
 }
-export function calculateEstimatedDateLabel(monthsRemaining: number | null): string | null {
+
+export function calculateEstimatedDateLabel(
+  monthsRemaining: number | null
+): string | null {
   if (monthsRemaining === null || !Number.isFinite(monthsRemaining)) {
     return null;
   }
@@ -288,8 +784,420 @@ export function calculateEstimatedDateLabel(monthsRemaining: number | null): str
   return `${monthNames[baseDate.getMonth()]} de ${baseDate.getFullYear()}`;
 }
 
+function stripRegionPrefix(region: string): string {
+  return normalizeSearchText(region).replace(
+    /^region\s+(de\s+la\s+|del\s+|de\s+)?/,
+    ''
+  );
+}
+
+function isRegionOnlyTag(t: PreferenceTag): boolean {
+  const loc = findChileLocationByName(t.label);
+  if (loc) {
+    return loc.kind === 'Región';
+  }
+  const l = normalizeSearchText(t.label);
+  return (
+    l.startsWith('region ') ||
+    l === 'otra region' ||
+    l === 'biobio'
+  );
+}
+
+interface LocationEvaluationResult {
+  importance: PreferenceImportance;
+  matchedLabel: string | null;
+  score: number;
+  globalMultiplier: number;
+  globalCap: number;
+  distanceKm?: number;
+  isDifferentRegion: boolean;
+  referenceLocation?: string;
+  propertyRegion: string;
+  impact: 'positive' | 'neutral' | 'negative';
+  matched: boolean;
+  reason: string;
+}
+
+function resolvePropertyLocationImportance(
+  prop: PropertyListing,
+  locationTags: PreferenceTag[]
+): { importance: PreferenceImportance; matchedLabel: string | null } {
+  const propCommuneNorm = normalizeSearchText(prop.commune);
+  const propNeighborhoodNorm = normalizeSearchText(prop.neighborhood || '');
+  const propRegionNorm = stripRegionPrefix(prop.region);
+
+  // 1. Coincidencia directa por barrio o comuna
+  const directMatch = locationTags.find((t) => {
+    const tagNorm = normalizeSearchText(t.label);
+    return (
+      tagNorm === propCommuneNorm ||
+      (propNeighborhoodNorm &&
+        (propNeighborhoodNorm.includes(tagNorm) ||
+          tagNorm.includes(propNeighborhoodNorm)))
+    );
+  });
+  if (directMatch) {
+    return {
+      importance: normalizePreferenceImportance(directMatch.priority),
+      matchedLabel: directMatch.label,
+    };
+  }
+
+  // 1b. Coincidencia por barrio cuya comuna padre coincide con la comuna de la propiedad
+  const barrioParentMatch = locationTags.find((t) => {
+    const loc = findChileLocationByName(t.label);
+    return (
+      loc?.kind === 'Barrio' &&
+      loc.parentComuna &&
+      normalizeSearchText(loc.parentComuna) === propCommuneNorm
+    );
+  });
+  if (barrioParentMatch) {
+    return {
+      importance: normalizePreferenceImportance(barrioParentMatch.priority),
+      matchedLabel: barrioParentMatch.label,
+    };
+  }
+
+  // 2. Comodín "Otras comunas"
+  const wildcardOtherCommunes = locationTags.find(
+    (t) => normalizeSearchText(t.label) === 'otras comunas'
+  );
+  if (
+    wildcardOtherCommunes &&
+    !NAMED_RM_COMMUNES.some((c) => normalizeSearchText(c) === propCommuneNorm)
+  ) {
+    return {
+      importance: normalizePreferenceImportance(wildcardOtherCommunes.priority),
+      matchedLabel: wildcardOtherCommunes.label,
+    };
+  }
+
+  // 3. Coincidencia por región (acepta "Región de Valparaíso", "Biobío", etc.)
+  const hasSpecificCommunesOrBarrios = locationTags.some(
+    (t) => !isRegionOnlyTag(t) && normalizeSearchText(t.label) !== 'otras comunas'
+  );
+
+  const directRegion = locationTags.find((t) => {
+    if (!isRegionOnlyTag(t)) return false;
+    const tagRegionNorm = stripRegionPrefix(t.label);
+    return (
+      tagRegionNorm === propRegionNorm ||
+      propRegionNorm.includes(tagRegionNorm) ||
+      tagRegionNorm.includes(propRegionNorm)
+    );
+  });
+
+  if (directRegion) {
+    // Si es una región explícita (ej. el usuario buscó y eligió "Región de Valparaíso"),
+    // aplicarla siempre salvo el tag genérico por defecto "Región Metropolitana" cuando ya hay comunas RM específicas.
+    const isDefaultRmWithSpecifics =
+      normalizeSearchText(directRegion.label) === 'region metropolitana' &&
+      hasSpecificCommunesOrBarrios;
+    if (!isDefaultRmWithSpecifics) {
+      return {
+        importance: normalizePreferenceImportance(directRegion.priority),
+        matchedLabel: directRegion.label,
+      };
+    }
+  }
+
+  const wildcardOtherRegion = locationTags.find(
+    (t) => normalizeSearchText(t.label) === 'otra region'
+  );
+  if (
+    wildcardOtherRegion &&
+    !MAIN_REGIONS.some((mr) => stripRegionPrefix(mr) === propRegionNorm)
+  ) {
+    return {
+      importance: normalizePreferenceImportance(wildcardOtherRegion.priority),
+      matchedLabel: wildcardOtherRegion.label,
+    };
+  }
+
+  return { importance: 'none', matchedLabel: null };
+}
+
 /**
- * Filtra y puntúa el catálogo de propiedades según el arquetipo y el ahorro acumulado.
+ * Evalúa puntaje de ubicación y penalización por distancia geográfica / cambio de región.
+ * Solo aplica penalización geográfica cuando el usuario marcó al menos una ubicación como `ideal` u `opcional`.
+ */
+function evaluatePropertyLocation(
+  prop: PropertyListing,
+  locationTags: PreferenceTag[]
+): LocationEvaluationResult {
+  const direct = resolvePropertyLocationImportance(prop, locationTags);
+  const propCoord = getCommuneCoord(prop.commune, prop.region);
+  const canonicalPropRegion = propCoord?.region || prop.region;
+  const propRegionNorm = stripRegionPrefix(canonicalPropRegion);
+
+  if (direct.importance === 'descartar') {
+    return {
+      importance: 'descartar',
+      matchedLabel: direct.matchedLabel,
+      score: IMPORTANCE_SCORE_MAP.descartar,
+      globalMultiplier: 1,
+      globalCap: 100,
+      isDifferentRegion: false,
+      propertyRegion: canonicalPropRegion,
+      impact: 'negative',
+      matched: true,
+      reason: `Sector descartado: ${prop.commune} (1/100)`,
+    };
+  }
+
+  if (direct.importance === 'ideal') {
+    return {
+      importance: 'ideal',
+      matchedLabel: direct.matchedLabel,
+      score: 100,
+      globalMultiplier: 1,
+      globalCap: 100,
+      isDifferentRegion: false,
+      propertyRegion: canonicalPropRegion,
+      impact: 'positive',
+      matched: true,
+      reason: `Ubicada en tu sector ideal: ${prop.commune} (100/100)`,
+    };
+  }
+
+  if (direct.importance === 'opcional') {
+    return {
+      importance: 'opcional',
+      matchedLabel: direct.matchedLabel,
+      score: 75,
+      globalMultiplier: 1,
+      globalCap: 100,
+      isDifferentRegion: false,
+      propertyRegion: canonicalPropRegion,
+      impact: 'positive',
+      matched: true,
+      reason: `Ubicada en sector opcional: ${prop.commune} (75/100)`,
+    };
+  }
+
+  // Extraer ubicaciones preferentes (ideal u opcional) con coordenadas válidas
+  const preferredRefs: Array<{
+    label: string;
+    importance: 'ideal' | 'opcional';
+    coord: CommuneCoordEntry;
+    regionNorm: string;
+    isRegionOnly: boolean;
+  }> = [];
+
+  for (const tag of locationTags) {
+    const imp = normalizePreferenceImportance(tag.priority);
+    if (imp !== 'ideal' && imp !== 'opcional') continue;
+    const norm = normalizeSearchText(tag.label);
+    if (norm === 'otras comunas' || norm === 'otra region') continue;
+    const coord = getCommuneCoord(tag.label);
+    if (!coord) continue;
+    preferredRefs.push({
+      label: tag.label,
+      importance: imp,
+      coord,
+      regionNorm: stripRegionPrefix(coord.region),
+      isRegionOnly: isRegionOnlyTag(tag),
+    });
+  }
+
+  // Si no hay ubicaciones preferentes ni coordenadas de propiedad, mantener neutro (35/100)
+  if (preferredRefs.length === 0 || !propCoord) {
+    return {
+      importance: 'none',
+      matchedLabel: null,
+      score: IMPORTANCE_SCORE_MAP.none,
+      globalMultiplier: 1,
+      globalCap: 100,
+      isDifferentRegion: false,
+      propertyRegion: canonicalPropRegion,
+      impact: 'neutral',
+      matched: false,
+      reason: `Sector no seleccionado: ${prop.commune} (35/100)`,
+    };
+  }
+
+  // Filtrar tags genéricos de región si el usuario ya eligió comunas/barrios específicos en esa misma región
+  const regionsWithSpecifics = new Set(
+    preferredRefs.filter((r) => !r.isRegionOnly).map((r) => r.regionNorm)
+  );
+  const effectiveRefs = preferredRefs.filter(
+    (r) => !(r.isRegionOnly && regionsWithSpecifics.has(r.regionNorm))
+  );
+
+  // Priorizar referencias marcadas como `ideal`; si solo tiene `opcional`, usar las opcionales
+  const sameRegionRefs = effectiveRefs.filter(
+    (r) => r.regionNorm === propRegionNorm
+  );
+
+  if (sameRegionRefs.length > 0) {
+    const sameRegionIdeals = sameRegionRefs.filter(
+      (r) => r.importance === 'ideal'
+    );
+    const activePool =
+      sameRegionIdeals.length > 0 ? sameRegionIdeals : sameRegionRefs;
+    const refTier: 'ideal' | 'opcional' =
+      sameRegionIdeals.length > 0 ? 'ideal' : 'opcional';
+
+    let minDistKm = Infinity;
+    let nearestLabel = activePool[0].label;
+    for (const ref of activePool) {
+      const dist = calculateDistanceKm(propCoord, ref.coord);
+      if (dist < minDistKm) {
+        minDistKm = dist;
+        nearestLabel = ref.label;
+      }
+    }
+
+    const roundedKm = Math.max(1, Math.round(minDistKm));
+    const tierWord = refTier === 'ideal' ? 'ideal' : 'opcional';
+
+    // Muy cercana / vecina (<= 6 km redondeados): penalización leve (~65-72 si ref es ideal)
+    if (roundedKm <= 6) {
+      const t = Math.min(1, Math.max(0, minDistKm / 6.5));
+      const locScore =
+        refTier === 'ideal'
+          ? Math.round(72 - t * 7)
+          : Math.round(62 - t * 6);
+      return {
+        importance: 'none',
+        matchedLabel: null,
+        score: locScore,
+        globalMultiplier: 1,
+        globalCap: 100,
+        distanceKm: roundedKm,
+        isDifferentRegion: false,
+        referenceLocation: nearestLabel,
+        propertyRegion: canonicalPropRegion,
+        impact: 'neutral',
+        matched: false,
+        reason: `Ubicación: ${prop.commune} (a ~${roundedKm} km de tu sector ${tierWord}) · Comuna cercana`,
+      };
+    }
+
+    // Distancia media (7 km a 14 km redondeados): penalización moderada (~40-55)
+    if (roundedKm <= 14) {
+      const t = Math.min(1, Math.max(0, (minDistKm - 6.5) / 8));
+      const locScore =
+        refTier === 'ideal'
+          ? Math.round(55 - t * 15)
+          : Math.round(48 - t * 13);
+      const globalMultiplier = 0.97 - t * 0.11;
+      return {
+        importance: 'none',
+        matchedLabel: null,
+        score: locScore,
+        globalMultiplier,
+        globalCap: 85,
+        distanceKm: roundedKm,
+        isDifferentRegion: false,
+        referenceLocation: nearestLabel,
+        propertyRegion: canonicalPropRegion,
+        impact: 'negative',
+        matched: false,
+        reason: `Ubicación: ${prop.commune} (a ~${roundedKm} km de tu sector ${tierWord}) · Penalización por distancia`,
+      };
+    }
+
+    // Lejana dentro de la misma región (> 14 km): penalización fuerte (10-25 + castigo global)
+    const t = Math.min(1, (minDistKm - 14) / 22);
+    const locScore = Math.round(25 - t * 15);
+    const globalMultiplier = 0.78 - t * 0.08;
+    return {
+      importance: 'none',
+      matchedLabel: null,
+      score: locScore,
+      globalMultiplier,
+      globalCap: 64,
+      distanceKm: roundedKm,
+      isDifferentRegion: false,
+      referenceLocation: nearestLabel,
+      propertyRegion: canonicalPropRegion,
+      impact: 'negative',
+      matched: false,
+      reason: `Ubicación: ${prop.commune} (a ~${roundedKm} km de tu sector ${tierWord}) · Penalización por distancia`,
+    };
+  }
+
+  // Otra región distinta a todas las ubicaciones preferentes: penalización muy alta (0-5 + castigo global)
+  const idealRefs = effectiveRefs.filter((r) => r.importance === 'ideal');
+  const globalPool = idealRefs.length > 0 ? idealRefs : effectiveRefs;
+  let minDistKm = Infinity;
+  let nearestLabel = globalPool[0].label;
+  for (const ref of globalPool) {
+    const dist = calculateDistanceKm(propCoord, ref.coord);
+    if (dist < minDistKm) {
+      minDistKm = dist;
+      nearestLabel = ref.label;
+    }
+  }
+  const roundedKm = Math.max(1, Math.round(minDistKm));
+  const locScore = minDistKm <= 150 ? 4 : minDistKm <= 450 ? 2 : 0;
+
+  return {
+    importance: 'none',
+    matchedLabel: null,
+    score: locScore,
+    globalMultiplier: 0.58,
+    globalCap: 46,
+    distanceKm: roundedKm,
+    isDifferentRegion: true,
+    referenceLocation: nearestLabel,
+    propertyRegion: canonicalPropRegion,
+    impact: 'negative',
+    matched: false,
+    reason: `Otra región (${canonicalPropRegion}) · Penalización regional`,
+  };
+}
+
+const EXTRA_TAG_SYNONYMS: Record<string, readonly string[]> = {
+  'locomoción / micro cerca': ['locomoción / micro cerca', 'cerca de transporte público'],
+  'cerca de transporte público': ['cerca de transporte público', 'locomoción / micro cerca'],
+  'estacionamiento propio': ['estacionamiento propio', 'estacionamiento'],
+  estacionamiento: ['estacionamiento', 'estacionamiento propio'],
+  'parques y áreas verdes': ['parques y áreas verdes', 'cerca de parques', 'áreas verdes'],
+  'cerca de parques': ['cerca de parques', 'parques y áreas verdes', 'áreas verdes'],
+  'supermercados y comercio': [
+    'supermercados y comercio',
+    'cerca de supermercados',
+    'cerca de áreas comerciales',
+  ],
+  'clínica o centro de salud cerca': [
+    'clínica o centro de salud cerca',
+    'cerca de centros de salud',
+  ],
+  'jardín o patio propio': ['jardín o patio propio', 'jardín', 'patio'],
+  'terraza o balcón': ['terraza o balcón', 'terraza'],
+  'quincho / zona de asados': ['quincho / zona de asados', 'quincho'],
+  'home office / escritorio': ['home office / escritorio', 'espacio de escritorio'],
+  'pet-friendly / mascotas': ['pet-friendly / mascotas', 'pet-friendly'],
+  'seguridad / conserjería 24/7': ['seguridad / conserjería 24/7', 'seguridad 24/7'],
+  'barrio tranquilo y silencioso': ['barrio tranquilo y silencioso', 'barrio tranquilo'],
+};
+
+function propertyMatchesExtraTag(
+  prop: PropertyListing,
+  allPropTagsLower: string[],
+  tagLabelLower: string
+): boolean {
+  const candidates = EXTRA_TAG_SYNONYMS[tagLabelLower] ?? [tagLabelLower];
+  const descLower = prop.description.toLowerCase();
+  return candidates.some(
+    (candidate) =>
+      allPropTagsLower.some(
+        (a) => a.includes(candidate) || candidate.includes(a)
+      ) || descLower.includes(candidate)
+  );
+}
+
+/**
+ * Puntúa y ordena TODO el catálogo de propiedades según el nuevo motor BciHome:
+ * - Escala de importancia: descartar (1), none (35), opcional (70), ideal (100).
+ * - Dormitorios y baños: decaimiento progresivo por distancia |actual - target|.
+ * - Descartar penaliza fuertemente y envía la propiedad al final del ranking,
+ *   NUNCA devolviendo 0 resultados cuando el catálogo tiene propiedades.
+ * - Incluye `matchBreakdown` explicable criterio por criterio.
  */
 export function filterAndScoreProperties(
   archetype: HousingArchetype,
@@ -297,175 +1205,297 @@ export function filterAndScoreProperties(
   ufValueCLP = DEFAULT_UF_CLP,
   properties: PropertyListing[] = MOCK_PROPERTIES
 ): ScoredProperty[] {
-  const requiredType = archetype.propertyType;
+  const typeImportances = getPropertyTypeImportances(archetype);
 
-  // Etiquetas clasificadas por prioridad
-  const indispensableTags = archetype.tags.filter(
-    (t) => t.priority === 'indispensable'
-  );
-  const preferibleTags = archetype.tags.filter(
-    (t) => t.priority === 'preferible'
-  );
-  const opcionalTags = archetype.tags.filter((t) => t.priority === 'opcional');
+  const locationTags = archetype.tags.filter((t) => t.category === 'ubicacion');
 
-  // Comunas marcadas como indispensables vs preferibles/opcionales
-  const indispensableCommunes = indispensableTags
-    .filter(
-      (t) =>
-        t.category === 'ubicacion' &&
-        ![
-          'región metropolitana',
-          'valparaíso',
-          'biobío',
-          'otra región',
-        ].includes(t.label.toLowerCase())
-    )
-    .map((t) => t.label.toLowerCase());
+  const extraTags = archetype.tags.filter(
+    (t) =>
+      t.category !== 'tipo' &&
+      t.category !== 'ubicacion' &&
+      !t.label.toLowerCase().includes('dormitorio') &&
+      !t.label.toLowerCase().includes('baño') &&
+      normalizePreferenceImportance(t.priority) !== 'none'
+  );
+
+  const shouldScoreRooms =
+    (archetype.bedrooms !== null || archetype.bathrooms !== null) &&
+    (typeImportances.departamento === 'ideal' ||
+      typeImportances.departamento === 'opcional' ||
+      typeImportances.casa === 'ideal' ||
+      typeImportances.casa === 'opcional' ||
+      archetype.propertyType === 'departamento' ||
+      archetype.propertyType === 'casa');
 
   const results: ScoredProperty[] = [];
 
   for (const prop of properties) {
-    // 1. REGLA ESTRICTA DE TIPO DE PROPIEDAD (Sección 6 y 15.2)
-    if (requiredType && prop.propertyType !== requiredType) {
-      continue;
-    }
-
-    // 2. Filtros estrictos para preferencias INDISPENSABLES
-    let failsIndispensable = false;
+    const breakdown: MatchBreakdownItem[] = [];
     const matchedReasons: string[] = [];
     const missingPreferable: string[] = [];
+    let discardHits = 0;
 
-    const propCommuneLower = prop.commune.toLowerCase();
-    const propRegionLower = prop.region.toLowerCase();
+    let weightedSum = 0;
+    let totalWeight = 0;
 
-    if (indispensableCommunes.length > 0) {
-      const hasWildcardOther = indispensableCommunes.includes('otras comunas');
-      const matchesDirect = indispensableCommunes.includes(propCommuneLower);
-      const matchesWildcard =
-        hasWildcardOther && !NAMED_RM_COMMUNES.includes(propCommuneLower);
+    // 1. Tipo de vivienda (peso 30)
+    const propTypeImp = typeImportances[prop.propertyType] ?? 'none';
+    const typeScore = IMPORTANCE_SCORE_MAP[propTypeImp];
+    const typeLabel = PROPERTY_TYPE_LABELS[prop.propertyType];
+    weightedSum += typeScore * 30;
+    totalWeight += 30;
 
-      if (!matchesDirect && !matchesWildcard) {
-        failsIndispensable = true;
-      }
+    if (propTypeImp === 'descartar') {
+      discardHits += 1;
+      breakdown.push({
+        id: `tipo-${prop.propertyType}`,
+        label: typeLabel,
+        category: 'tipo',
+        importance: 'descartar',
+        matched: true,
+        impact: 'negative',
+        reason: `Tipo descartado: ${typeLabel} (1/100)`,
+      });
+    } else if (propTypeImp === 'ideal') {
+      matchedReasons.push(typeLabel);
+      breakdown.push({
+        id: `tipo-${prop.propertyType}`,
+        label: typeLabel,
+        category: 'tipo',
+        importance: 'ideal',
+        matched: true,
+        impact: 'positive',
+        reason: `Coincide con tu tipo ideal: ${typeLabel} (100/100)`,
+      });
+    } else if (propTypeImp === 'opcional') {
+      matchedReasons.push(typeLabel);
+      breakdown.push({
+        id: `tipo-${prop.propertyType}`,
+        label: typeLabel,
+        category: 'tipo',
+        importance: 'opcional',
+        matched: true,
+        impact: 'positive',
+        reason: `Coincide con un tipo opcional: ${typeLabel} (70/100)`,
+      });
+    } else {
+      breakdown.push({
+        id: `tipo-${prop.propertyType}`,
+        label: typeLabel,
+        category: 'tipo',
+        importance: 'none',
+        matched: false,
+        impact: 'neutral',
+        reason: `Tipo no priorizado: ${typeLabel} (35/100)`,
+      });
     }
 
-    for (const tag of indispensableTags) {
-      const labelLower = tag.label.toLowerCase();
+    // 2. Ubicación / Comuna con penalización progresiva por distancia geográfica y región (peso 30)
+    const locEval = evaluatePropertyLocation(prop, locationTags);
+    weightedSum += locEval.score * 30;
+    totalWeight += 30;
 
-      if (tag.category === 'tipo' || tag.category === 'ubicacion') {
-        if (
-          ['región metropolitana', 'valparaíso', 'biobío'].includes(
-            labelLower
-          ) &&
-          propRegionLower !== labelLower
-        ) {
-          failsIndispensable = true;
-        } else if (labelLower === 'otra región') {
-          if (MAIN_REGIONS.includes(propRegionLower)) {
-            failsIndispensable = true;
-          }
-        }
-        continue;
-      }
-
-      if (labelLower === '1 dormitorio' && prop.bedrooms < 1) {
-        failsIndispensable = true;
-      } else if (labelLower === '2 dormitorios' && prop.bedrooms !== 2) {
-        failsIndispensable = true;
-      } else if (labelLower === '3 dormitorios' && prop.bedrooms !== 3) {
-        failsIndispensable = true;
-      } else if (labelLower === '4 o más dormitorios' && prop.bedrooms < 4) {
-        failsIndispensable = true;
-      } else if (labelLower === '1 baño' && prop.bathrooms < 1) {
-        failsIndispensable = true;
-      } else if (labelLower === '2 baños' && prop.bathrooms !== 2) {
-        failsIndispensable = true;
-      } else if (labelLower === '3 o más baños' && prop.bathrooms < 3) {
-        failsIndispensable = true;
-      } else {
-        // Conectividad, interior o exterior indispensable
-        const allAttrs = [...prop.features, ...prop.connectivity].map((a) =>
-          a.toLowerCase()
-        );
-        const matchesAttr =
-          allAttrs.some((a) => a.includes(labelLower) || labelLower.includes(a)) ||
-          prop.description.toLowerCase().includes(labelLower);
-
-        if (!matchesAttr) {
-          failsIndispensable = true;
-        } else {
-          matchedReasons.push(tag.label);
-        }
-      }
-    }
-
-    if (failsIndispensable) {
-      continue;
-    }
-
-    // 3. Puntuación de compatibilidad con preferencias PREFERIBLES y OPCIONALES
-    let score = 72;
-
-    const hasWildcardOther = archetype.communes.some(
-      (c) => c.toLowerCase() === 'otras comunas'
-    );
-    const matchesArchetypeCommune =
-      archetype.communes.some((c) => c.toLowerCase() === propCommuneLower) ||
-      (hasWildcardOther && !NAMED_RM_COMMUNES.includes(propCommuneLower));
-
-    if (matchesArchetypeCommune) {
-      score += 14;
+    if (locEval.importance === 'descartar') {
+      discardHits += 1;
+    } else if (
+      locEval.importance === 'ideal' ||
+      locEval.importance === 'opcional'
+    ) {
       matchedReasons.push(`En ${prop.commune}`);
     }
 
-    if (archetype.bedrooms && prop.bedrooms === archetype.bedrooms) {
-      score += 6;
-      matchedReasons.push(`${prop.bedrooms} dormitorios`);
+    breakdown.push({
+      id: `ubicacion-${prop.commune.toLowerCase().replace(/\s+/g, '-')}`,
+      label: prop.commune,
+      category: 'ubicacion',
+      importance: locEval.importance,
+      matched: locEval.matched,
+      impact: locEval.impact,
+      reason: locEval.reason,
+      score: locEval.score,
+      distanceKm: locEval.distanceKm,
+      isDifferentRegion: locEval.isDifferentRegion,
+      referenceLocation: locEval.referenceLocation,
+      propertyRegion: locEval.propertyRegion,
+    });
+
+    // 3. Dormitorios y Baños (decaimiento por distancia)
+    if (shouldScoreRooms && archetype.bedrooms !== null) {
+      const bedScore = getRoomDistanceScore(prop.bedrooms, archetype.bedrooms);
+      const diff = Math.abs(prop.bedrooms - archetype.bedrooms);
+      weightedSum += bedScore * 12;
+      totalWeight += 12;
+
+      if (diff === 0) {
+        matchedReasons.push(
+          `${prop.bedrooms} ${prop.bedrooms === 1 ? 'dormitorio' : 'dormitorios'}`
+        );
+      }
+      breakdown.push({
+        id: 'dormitorios',
+        label: `${archetype.bedrooms} dormitorios`,
+        category: 'dormitorios',
+        importance: 'ideal',
+        matched: diff === 0,
+        impact: diff === 0 ? 'positive' : diff === 1 ? 'neutral' : 'negative',
+        reason:
+          diff === 0
+            ? `Coincide exacto con ${prop.bedrooms} dormitorios (100/100)`
+            : `Tiene ${prop.bedrooms} dorm. vs ${archetype.bedrooms} buscados (${bedScore}/100)`,
+      });
     }
 
-    if (archetype.bathrooms && prop.bathrooms === archetype.bathrooms) {
-      score += 5;
-      matchedReasons.push(`${prop.bathrooms} baños`);
+    if (shouldScoreRooms && archetype.bathrooms !== null) {
+      const bathScore = getRoomDistanceScore(
+        prop.bathrooms,
+        archetype.bathrooms
+      );
+      const diff = Math.abs(prop.bathrooms - archetype.bathrooms);
+      weightedSum += bathScore * 8;
+      totalWeight += 8;
+
+      if (diff === 0) {
+        matchedReasons.push(
+          `${prop.bathrooms} ${prop.bathrooms === 1 ? 'baño' : 'baños'}`
+        );
+      }
+      breakdown.push({
+        id: 'banos',
+        label: `${archetype.bathrooms} baños`,
+        category: 'banos',
+        importance: 'ideal',
+        matched: diff === 0,
+        impact: diff === 0 ? 'positive' : diff === 1 ? 'neutral' : 'negative',
+        reason:
+          diff === 0
+            ? `Coincide exacto con ${prop.bathrooms} baños (100/100)`
+            : `Tiene ${prop.bathrooms} baños vs ${archetype.bathrooms} buscados (${bathScore}/100)`,
+      });
     }
 
-    const allPropTags = [...prop.features, ...prop.connectivity].map((a) =>
+    // 4. Extras y entorno (peso total 20 repartido entre los extras seleccionados)
+    const allPropTagsLower = [...prop.features, ...prop.connectivity].map((a) =>
       a.toLowerCase()
     );
 
-    for (const tag of preferibleTags) {
-      const l = tag.label.toLowerCase();
-      if (tag.category === 'ubicacion') continue;
-      const found =
-        allPropTags.some((a) => a.includes(l) || l.includes(a)) ||
-        (l === '2 dormitorios' && prop.bedrooms === 2) ||
-        (l === '3 dormitorios' && prop.bedrooms === 3) ||
-        (l === '2 baños' && prop.bathrooms === 2);
+    if (extraTags.length > 0) {
+      let extraScoreSum = 0;
+      for (const tag of extraTags) {
+        const imp = normalizePreferenceImportance(tag.priority);
+        const hasAttr = propertyMatchesExtraTag(
+          prop,
+          allPropTagsLower,
+          tag.label.toLowerCase()
+        );
 
-      if (found) {
-        score += 6;
-        if (!matchedReasons.includes(tag.label)) {
-          matchedReasons.push(tag.label);
+        if (imp === 'descartar') {
+          if (hasAttr) {
+            discardHits += 1;
+            extraScoreSum += IMPORTANCE_SCORE_MAP.descartar;
+            breakdown.push({
+              id: tag.id,
+              label: tag.label,
+              category: tag.category,
+              importance: 'descartar',
+              matched: true,
+              impact: 'negative',
+              reason: `Incluye atributo descartado: ${tag.label} (1/100)`,
+            });
+          } else {
+            extraScoreSum += IMPORTANCE_SCORE_MAP.ideal;
+            breakdown.push({
+              id: tag.id,
+              label: tag.label,
+              category: tag.category,
+              importance: 'descartar',
+              matched: false,
+              impact: 'positive',
+              reason: `Evita atributo descartado: ${tag.label}`,
+            });
+          }
+        } else if (imp === 'ideal') {
+          if (hasAttr) {
+            extraScoreSum += IMPORTANCE_SCORE_MAP.ideal;
+            matchedReasons.push(tag.label);
+            breakdown.push({
+              id: tag.id,
+              label: tag.label,
+              category: tag.category,
+              importance: 'ideal',
+              matched: true,
+              impact: 'positive',
+              reason: `Incluye tu preferencia ideal: ${tag.label} (100/100)`,
+            });
+          } else {
+            extraScoreSum += IMPORTANCE_SCORE_MAP.none;
+            missingPreferable.push(tag.label);
+            breakdown.push({
+              id: tag.id,
+              label: tag.label,
+              category: tag.category,
+              importance: 'ideal',
+              matched: false,
+              impact: 'negative',
+              reason: `No incluye tu preferencia ideal: ${tag.label}`,
+            });
+          }
+        } else if (imp === 'opcional') {
+          if (hasAttr) {
+            extraScoreSum += IMPORTANCE_SCORE_MAP.opcional;
+            matchedReasons.push(tag.label);
+            breakdown.push({
+              id: tag.id,
+              label: tag.label,
+              category: tag.category,
+              importance: 'opcional',
+              matched: true,
+              impact: 'positive',
+              reason: `Incluye extra opcional: ${tag.label} (70/100)`,
+            });
+          } else {
+            extraScoreSum += IMPORTANCE_SCORE_MAP.none;
+            missingPreferable.push(tag.label);
+            breakdown.push({
+              id: tag.id,
+              label: tag.label,
+              category: tag.category,
+              importance: 'opcional',
+              matched: false,
+              impact: 'neutral',
+              reason: `No incluye extra opcional: ${tag.label}`,
+            });
+          }
         }
-      } else {
-        missingPreferable.push(tag.label);
       }
+
+      const avgExtraScore = extraScoreSum / extraTags.length;
+      weightedSum += avgExtraScore * 20;
+      totalWeight += 20;
     }
 
-    for (const tag of opcionalTags) {
-      const l = tag.label.toLowerCase();
-      const found = allPropTags.some((a) => a.includes(l) || l.includes(a));
-      if (found) {
-        score += 3;
-        if (!matchedReasons.includes(tag.label)) {
-          matchedReasons.push(tag.label);
-        }
-      }
+    const baseScore = totalWeight > 0 ? weightedSum / totalWeight : 35;
+
+    // Penalización fuerte garantizada si coincide con cualquier atributo en Descartar
+    // o penalización geográfica / regional si la propiedad está lejos de los sectores preferentes
+    let finalScore: number;
+    if (discardHits > 0) {
+      const penalized = Math.round(baseScore * Math.pow(0.2, discardHits));
+      finalScore = Math.max(1, Math.min(16, penalized));
+    } else if (locEval.globalMultiplier < 1 || locEval.globalCap < 100) {
+      const geoPenalized = Math.round(baseScore * locEval.globalMultiplier);
+      finalScore = Math.max(
+        19,
+        Math.min(locEval.globalCap, geoPenalized)
+      );
+    } else {
+      finalScore = Math.max(1, Math.min(100, Math.round(baseScore)));
     }
 
-    const normalizedScore = Math.min(99, Math.max(65, score));
     const priceCLP = prop.priceUF * ufValueCLP;
     const downPaymentCLP = prop.downPaymentUF * ufValueCLP;
-    const estimatedDividendCLP = Math.round(prop.estimatedDividendUF * ufValueCLP);
+    const estimatedDividendCLP = Math.round(
+      prop.estimatedDividendUF * ufValueCLP
+    );
     const rentEstimateCLP = Math.round(prop.rentEstimateUF * ufValueCLP);
     const coveragePercent =
       downPaymentCLP > 0
@@ -482,7 +1512,8 @@ export function filterAndScoreProperties(
 
     results.push({
       property: prop,
-      matchScore: normalizedScore,
+      matchScore: finalScore,
+      matchBreakdown: breakdown,
       matchedReasons: Array.from(new Set(matchedReasons)).slice(0, 4),
       missingPreferable,
       downPaymentCLP,
@@ -495,7 +1526,7 @@ export function filterAndScoreProperties(
     });
   }
 
-  // Ordenar por estado financiero favorable y mayor puntaje de compatibilidad
+  // Ordenar por mayor puntaje de compatibilidad y desempate por estado financiero favorable
   const statusWeight: Record<ScoredProperty['financialStatus'], number> = {
     available: 3,
     close: 2,
@@ -511,7 +1542,7 @@ export function filterAndScoreProperties(
 }
 
 /**
- * Ejecuta el motor financiero central (Sección 13) integrando ahorros, depósitos e imprevistos.
+ * Ejecuta el motor financiero central integrando ahorros, depósitos e imprevistos.
  */
 export function computeFinancialMetrics(params: {
   baseMonthlyIncome: number;
@@ -521,22 +1552,37 @@ export function computeFinancialMetrics(params: {
   deposits: DepositRecord[];
   events: FinancialEvent[];
   archetype: HousingArchetype;
+  /** Propiedad real seleccionada desde HomeMarket como meta activa (reemplaza el cálculo del arquetipo) */
+  activeTargetProperty?: ActiveTargetProperty | null;
   ufValueCLP?: number;
   downPaymentPercentage?: number;
   unlockThresholdPercent?: number;
+  /** Cuando es `false` (usuario aún no completa el recorrido inicial), HomeMarket permanece bloqueado */
+  hasCompletedInitialArchetype?: boolean;
 }): FinancialMetrics {
   const ufValueCLP = params.ufValueCLP ?? DEFAULT_UF_CLP;
+  const activeTarget = params.activeTargetProperty ?? null;
+  const requestedDownPaymentPct =
+    activeTarget?.downPaymentPercent ??
+    params.downPaymentPercentage ??
+    DEFAULT_DOWN_PAYMENT_PERCENT;
+  // FOGAES (10%) aplica solo a viviendas; Terreno vacío exige al menos 20% de pie
+  const effectivePropertyType =
+    activeTarget?.propertyType ?? params.archetype.propertyType;
   const downPaymentPercentage =
-    params.downPaymentPercentage ?? DEFAULT_DOWN_PAYMENT_PERCENT;
+    effectivePropertyType === 'terreno'
+      ? Math.max(20, requestedDownPaymentPct)
+      : requestedDownPaymentPct;
   const unlockThresholdPercent =
     params.unlockThresholdPercent ?? DEFAULT_UNLOCK_THRESHOLD_PERCENT;
+  const isInitialArchetypeComplete =
+    params.hasCompletedInitialArchetype ?? true;
 
   const totalDepositsCLP = params.deposits.reduce(
     (sum, d) => sum + Math.max(0, d.amountCLP),
     0
   );
 
-  // Separar eventos según frecuencia y si son inmediatos o futuros
   let immediateOneTimeDelta = 0;
   let futureOneTimeNetAdjustmentCLP = 0;
   let recurringIncomeDelta = 0;
@@ -548,12 +1594,10 @@ export function computeFinancialMetrics(params: {
       if (ev.effectiveMonthOffset === 0) {
         immediateOneTimeDelta += ev.type === 'income' ? amount : -amount;
       } else {
-        // Eventos futuros programados impactan la proyección sin descontar el saldo de hoy
         futureOneTimeNetAdjustmentCLP +=
           ev.type === 'income' ? -amount : amount;
       }
     } else {
-      // Eventos recurrentes modifican la capacidad de ahorro mensual
       if (ev.type === 'income') {
         recurringIncomeDelta += amount;
       } else {
@@ -583,31 +1627,45 @@ export function computeFinancialMetrics(params: {
     params.initialSavings + totalDepositsCLP + immediateOneTimeDelta
   );
 
-  const propertyEstimatedPriceUF = calculateArchetypeEstimatedUF(
-    params.archetype
-  );
+  const propertyEstimatedPriceUF = activeTarget
+    ? activeTarget.priceUF
+    : calculateArchetypeEstimatedUF(params.archetype);
   const propertyEstimatedPriceCLP = propertyEstimatedPriceUF * ufValueCLP;
-  const downPaymentTargetUF = Math.round(
-    (propertyEstimatedPriceUF * downPaymentPercentage) / 100
-  );
+  const downPaymentTargetUF = activeTarget
+    ? activeTarget.downPaymentUF
+    : Math.round((propertyEstimatedPriceUF * downPaymentPercentage) / 100);
   const downPaymentTargetCLP = downPaymentTargetUF * ufValueCLP;
 
-  const rawProgress =
-    downPaymentTargetCLP > 0
-      ? (currentSavings / downPaymentTargetCLP) * 100
-      : 100;
-  const savingsProgress = Math.min(100, Math.round(rawProgress * 10) / 10);
+  const hasValidTarget =
+    (Boolean(activeTarget) ||
+      Boolean(
+        params.archetype.customEstimatedPriceUF &&
+          params.archetype.customEstimatedPriceUF > 0
+      ) ||
+      hasIdealPropertyType(params.archetype)) &&
+    downPaymentTargetUF > 0 &&
+    downPaymentTargetCLP > 0;
+  const rawProgress = hasValidTarget
+    ? (currentSavings / downPaymentTargetCLP) * 100
+    : 0;
+  const savingsProgress =
+    hasValidTarget && Number.isFinite(rawProgress)
+      ? Math.min(100, Math.round(rawProgress * 10) / 10)
+      : 0;
 
-  const remainingAmount = Math.max(0, downPaymentTargetCLP - currentSavings);
+  const remainingAmount = hasValidTarget
+    ? Math.max(0, downPaymentTargetCLP - currentSavings)
+    : 0;
 
-  // Para la proyección de meses restantes consideramos también eventos futuros programados
   const projectedRemainingWithFutureEvents = Math.max(
     0,
     remainingAmount + futureOneTimeNetAdjustmentCLP
   );
 
   let estimatedMonthsRemaining: number | null = null;
-  if (projectedRemainingWithFutureEvents <= 0) {
+  if (!hasValidTarget) {
+    estimatedMonthsRemaining = null;
+  } else if (projectedRemainingWithFutureEvents <= 0) {
     estimatedMonthsRemaining = 0;
   } else if (monthlySavingCapacity > 0) {
     estimatedMonthsRemaining = Math.ceil(
@@ -621,9 +1679,12 @@ export function computeFinancialMetrics(params: {
     estimatedMonthsRemaining
   );
 
-  const isGoalReached = currentSavings >= downPaymentTargetCLP;
+  const isGoalReached =
+    hasValidTarget && currentSavings >= downPaymentTargetCLP;
 
-  // Evaluar condiciones de desbloqueo de HomeMarket (Sección 14.1)
+  // Evaluar condiciones de desbloqueo de HomeMarket:
+  // Nunca desbloquear antes de completar el arquetipo inicial (`isInitialArchetypeComplete === false`)
+  // ni cuando no hay meta válida (`!hasValidTarget`).
   const compatibleProps = filterAndScoreProperties(
     params.archetype,
     currentSavings,
@@ -631,13 +1692,26 @@ export function computeFinancialMetrics(params: {
   );
 
   const anyCompatibleCovered =
+    isInitialArchetypeComplete &&
+    hasValidTarget &&
     params.archetype.isSaved &&
-    compatibleProps.some((item) => currentSavings >= item.downPaymentCLP);
+    compatibleProps.some(
+      (item) =>
+        item.matchScore >= 70 &&
+        !item.matchBreakdown.some(
+          (b) => b.importance === 'descartar' && b.matched
+        ) &&
+        currentSavings >= item.downPaymentCLP
+    );
 
   let isHomeMarketUnlocked = false;
   let unlockReason: FinancialMetrics['unlockReason'] = 'locked';
 
-  if (savingsProgress >= unlockThresholdPercent) {
+  if (
+    isInitialArchetypeComplete &&
+    hasValidTarget &&
+    savingsProgress >= unlockThresholdPercent
+  ) {
     isHomeMarketUnlocked = true;
     unlockReason = 'progress_85';
   } else if (anyCompatibleCovered) {
@@ -669,9 +1743,42 @@ export function computeFinancialMetrics(params: {
 }
 
 /**
- * Calcula qué etiquetas indispensables, al ser relajadas a "Me gustaría" (preferible),
- * liberan la mayor cantidad de propiedades compatibles.
- * Devuelve hasta `maxSuggestions` sugerencias ordenadas de mayor a menor impacto.
+ * Regla estricta para disparar `UnlockCelebrationModal`:
+ * SOLO puede activarse tras un depósito real cuando:
+ * 1) El usuario ya completó su arquetipo inicial (`hasCompletedInitialArchetype === true`),
+ * 2) Aún no se ha celebrado el desbloqueo (`hasSeenUnlockCelebration === false`),
+ * 3) Existe una meta válida de pie (`downPaymentTargetUF > 0`), y
+ * 4) El depósito cruzó el umbral del 85% (pasando de `< 85%` antes del depósito a `>= 85%` después).
+ */
+export function shouldTriggerUnlockCelebrationOnDeposit(params: {
+  hasCompletedInitialArchetype: boolean;
+  hasSeenUnlockCelebration: boolean;
+  previousMetrics: FinancialMetrics;
+  nextMetrics: FinancialMetrics;
+  unlockThresholdPercent?: number;
+}): boolean {
+  if (!params.hasCompletedInitialArchetype) return false;
+  if (params.hasSeenUnlockCelebration) return false;
+  if (
+    params.previousMetrics.downPaymentTargetUF <= 0 ||
+    params.nextMetrics.downPaymentTargetUF <= 0
+  ) {
+    return false;
+  }
+
+  const threshold =
+    params.unlockThresholdPercent ?? DEFAULT_UNLOCK_THRESHOLD_PERCENT;
+
+  return (
+    params.previousMetrics.savingsProgress < threshold &&
+    params.nextMetrics.savingsProgress >= threshold
+  );
+}
+
+/**
+ * Sugerencias de flexibilización (mantiene compatibilidad con HomeMarketTab):
+ * identifica etiquetas `ideal` o `descartar` que al flexibilizarse a `opcional`
+ * aumentan la cantidad de propiedades con alta compatibilidad (>= 75%).
  */
 export function findSmartRelaxationSuggestions(
   archetype: HousingArchetype,
@@ -680,31 +1787,37 @@ export function findSmartRelaxationSuggestions(
   properties: PropertyListing[] = MOCK_PROPERTIES,
   maxSuggestions = 3
 ): RelaxationSuggestion[] {
-  const indispensableTags = archetype.tags.filter(
-    (t) => t.priority === 'indispensable'
-  );
-  if (indispensableTags.length === 0) return [];
+  const strictTags = archetype.tags.filter((t) => {
+    const imp = normalizePreferenceImportance(t.priority);
+    return (imp === 'ideal' || imp === 'descartar') && t.category !== 'tipo';
+  });
+  if (strictTags.length === 0) return [];
+
+  const baseHighCount = filterAndScoreProperties(
+    archetype,
+    currentSavingsCLP,
+    ufValueCLP,
+    properties
+  ).filter((p) => p.matchScore >= 75).length;
 
   const suggestions: RelaxationSuggestion[] = [];
 
-  for (const tag of indispensableTags) {
-    // Si la etiqueta es el tipo de propiedad principal, no tiene sentido relajarla
-    if (tag.category === 'tipo') continue;
-
+  for (const tag of strictTags) {
     const relaxedTags = archetype.tags.map((t) =>
-      t.id === tag.id ? { ...t, priority: 'preferible' as const } : t
+      t.id === tag.id ? { ...t, priority: 'opcional' as const } : t
     );
     const testArchetype = syncArchetypeFromTags(archetype, relaxedTags);
-    const results = filterAndScoreProperties(
+    const highCount = filterAndScoreProperties(
       testArchetype,
       currentSavingsCLP,
       ufValueCLP,
       properties
-    );
-    if (results.length > 0) {
+    ).filter((p) => p.matchScore >= 75).length;
+
+    if (highCount > baseHighCount || highCount > 0) {
       suggestions.push({
         tag,
-        resultCount: results.length,
+        resultCount: highCount,
       });
     }
   }
@@ -715,8 +1828,7 @@ export function findSmartRelaxationSuggestions(
 }
 
 /**
- * Encuentra propiedades que cumplen casi todo tu arquetipo pero fallan
- * en exactamente UNA sola condición indispensable.
+ * Encuentra propiedades que cumplen casi todo el arquetipo pero fallan en una preferencia `ideal`.
  */
 export function findAlmostMatchingProperties(
   archetype: HousingArchetype,
@@ -725,90 +1837,35 @@ export function findAlmostMatchingProperties(
   properties: PropertyListing[] = MOCK_PROPERTIES,
   limit = 3
 ): AlmostMatchingProperty[] {
-  const indispensableTags = archetype.tags.filter(
-    (t) => t.priority === 'indispensable'
+  const scored = filterAndScoreProperties(
+    archetype,
+    currentSavingsCLP,
+    ufValueCLP,
+    properties
   );
-  if (indispensableTags.length === 0) return [];
+  const idealTags = archetype.tags.filter(
+    (t) => normalizePreferenceImportance(t.priority) === 'ideal'
+  );
+  if (idealTags.length === 0) return [];
 
   const almost: AlmostMatchingProperty[] = [];
-  const requiredType = archetype.propertyType;
-
-  for (const prop of properties) {
-    if (requiredType && prop.propertyType !== requiredType) continue;
-
-    const failedTags: PreferenceTag[] = [];
-    const propCommuneLower = prop.commune.toLowerCase();
-    const propRegionLower = prop.region.toLowerCase();
-
-    // Comunas indispensables
-    const indispensableCommunes = indispensableTags.filter(
-      (t) =>
-        t.category === 'ubicacion' &&
-        !MAIN_REGIONS.includes(t.label.toLowerCase()) &&
-        t.label.toLowerCase() !== 'otra región'
+  for (const item of scored) {
+    const failedIdeal = item.matchBreakdown.filter(
+      (b) => b.importance === 'ideal' && !b.matched
     );
-
-    if (indispensableCommunes.length > 0) {
-      const hasWildcardOther = indispensableCommunes.some(
-        (t) => t.label.toLowerCase() === 'otras comunas'
-      );
-      const matchesDirect = indispensableCommunes.some(
-        (t) => t.label.toLowerCase() === propCommuneLower
-      );
-      const matchesWildcard =
-        hasWildcardOther && !NAMED_RM_COMMUNES.includes(propCommuneLower);
-
-      if (!matchesDirect && !matchesWildcard) {
-        failedTags.push(indispensableCommunes[0]);
-      }
-    }
-
-    for (const tag of indispensableTags) {
-      const labelLower = tag.label.toLowerCase();
-
-      if (tag.category === 'tipo' || tag.category === 'ubicacion') {
-        if (
-          ['región metropolitana', 'valparaíso', 'biobío'].includes(labelLower) &&
-          propRegionLower !== labelLower
-        ) {
-          failedTags.push(tag);
-        } else if (labelLower === 'otra región') {
-          if (MAIN_REGIONS.includes(propRegionLower)) {
-            failedTags.push(tag);
-          }
-        }
-        continue;
-      }
-
-      if (labelLower === '1 dormitorio' && prop.bedrooms < 1) failedTags.push(tag);
-      else if (labelLower === '2 dormitorios' && prop.bedrooms !== 2) failedTags.push(tag);
-      else if (labelLower === '3 dormitorios' && prop.bedrooms !== 3) failedTags.push(tag);
-      else if (labelLower === '4 o más dormitorios' && prop.bedrooms < 4) failedTags.push(tag);
-      else if (labelLower === '1 baño' && prop.bathrooms < 1) failedTags.push(tag);
-      else if (labelLower === '2 baños' && prop.bathrooms !== 2) failedTags.push(tag);
-      else if (labelLower === '3 o más baños' && prop.bathrooms < 3) failedTags.push(tag);
-      else {
-        const allAttrs = [...prop.features, ...prop.connectivity].map((a) =>
-          a.toLowerCase()
-        );
-        const matchesAttr =
-          allAttrs.some((a) => a.includes(labelLower) || labelLower.includes(a)) ||
-          prop.description.toLowerCase().includes(labelLower);
-        if (!matchesAttr) failedTags.push(tag);
-      }
-
-      if (failedTags.length > 1) break;
-    }
-
-    if (failedTags.length === 1) {
+    if (failedIdeal.length === 1) {
+      const matchingTag =
+        idealTags.find((t) => t.id === failedIdeal[0].id) ||
+        idealTags.find(
+          (t) => t.label.toLowerCase() === failedIdeal[0].label.toLowerCase()
+        ) ||
+        idealTags[0];
       almost.push({
-        property: prop,
-        missingTag: failedTags[0],
+        property: item.property,
+        missingTag: matchingTag,
       });
       if (almost.length >= limit) break;
     }
   }
-
   return almost;
 }
-

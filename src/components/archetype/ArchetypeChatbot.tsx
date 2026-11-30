@@ -83,10 +83,10 @@ export const ArchetypeChatbot: React.FC<ArchetypeChatbotProps> = ({
   };
 
   const indispensableTags = archetype.tags.filter(
-    (t) => t.priority === 'indispensable'
+    (t) => t.priority === 'ideal'
   );
   const desirableTags = archetype.tags.filter(
-    (t) => t.priority !== 'indispensable'
+    (t) => t.priority !== 'ideal'
   );
 
   const lastAgentMessage = [...chatMessages]

@@ -92,7 +92,7 @@ const InteractiveThreeStateChip: React.FC<InteractiveChipProps> = ({
   leadingIcon,
   fullWidth = false,
 }) => {
-  const isIndispensable = priority === 'indispensable';
+  const isIndispensable = priority === 'ideal' || priority === 'indispensable';
   const isPreferible = priority === 'preferible' || priority === 'opcional';
 
   const containerStyle = isIndispensable
@@ -194,10 +194,10 @@ const CollapsibleCategoryCard: React.FC<CollapsibleCategoryCardProps> = ({
   children,
 }) => {
   const indCount = activeTags.filter(
-    (t) => t.priority === 'indispensable'
+    (t) => t.priority === 'ideal'
   ).length;
   const prefCount = activeTags.filter(
-    (t) => t.priority !== 'indispensable'
+    (t) => t.priority !== 'ideal'
   ).length;
 
   return (
@@ -357,10 +357,10 @@ export const ArchetypeTagBuilder: React.FC = () => {
   );
 
   const indispensableCount = archetype.tags.filter(
-    (t) => t.priority === 'indispensable'
+    (t) => t.priority === 'ideal'
   ).length;
   const preferibleCount = archetype.tags.filter(
-    (t) => t.priority !== 'indispensable'
+    (t) => t.priority !== 'ideal'
   ).length;
 
   return (
@@ -663,7 +663,7 @@ export const ArchetypeTagBuilder: React.FC = () => {
         {archetype.tags.length > 0 && (
           <div className="flex flex-wrap gap-1.5 pt-1">
             {archetype.tags.map((tag) => {
-              const isInd = tag.priority === 'indispensable';
+              const isInd = tag.priority === 'ideal';
               return (
                 <button
                   key={tag.id}

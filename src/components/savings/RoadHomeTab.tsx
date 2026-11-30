@@ -1,741 +1,657 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   ArrowRight,
-  Building2,
-  Calendar,
-  CheckCircle2,
-  ChevronDown,
-  ChevronUp,
-  Clock,
-  HelpCircle,
-  Lock,
-  PiggyBank,
+  Edit3,
+  Info,
   Plus,
   Sparkles,
-  TrendingDown,
-  TrendingUp,
-  Undo2,
-  Wallet,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
-import { EDUCATION_ARTICLES, EducationArticle } from '../../data/educationArticles';
-import { EventCategory, EventFrequency, EventType } from '../../types/app';
-import { formatCLP, formatUF } from '../../utils/financialEngine';
+import { useViewport } from '../../context/ViewportContext';
+import { EventCategory } from '../../types/app';
+import {
+  assessMonthlySavingsGoal,
+  formatCLP,
+  formatDurationYearsMonths,
+  formatUF,
+} from '../../utils/financialEngine';
 import { ModalDialog } from '../common/ModalDialog';
-import { UnlockPersistentBanner } from '../common/UnlockPersistentBanner';
+import { DepositFlowModal } from './DepositFlowModal';
+import {
+  buildUnifiedSavingsMovements,
+  DepositHistoryModal,
+} from './DepositHistoryModal';
+import { MonthlySavingsEditorForm } from './MonthlySavingsEditorForm';
+import { PiggyBankProgress } from './PiggyBankProgress';
 
-interface PresetEventOption {
-  label: string;
-  category: EventCategory;
-  type: EventType;
-  frequency: EventFrequency;
-  suggestedAmount: number;
-  defaultFutureOffset: number;
-}
-
-const POSITIVE_EVENT_PRESETS: PresetEventOption[] = [
+const ADDITIONAL_COST_ITEMS = [
   {
-    label: 'Me aumentaron el sueldo',
-    category: 'positive',
-    type: 'income',
-    frequency: 'recurring',
-    suggestedAmount: 300000,
-    defaultFutureOffset: 0,
+    name: 'Gastos operacionales',
+    range: '1,5% – 2,0%',
+    pctMid: 0.0175,
+    description:
+      'Estudio de títulos, redacción de escritura y trámites del crédito.',
   },
   {
-    label: 'Recibí un bono laboral',
-    category: 'positive',
-    type: 'income',
-    frequency: 'once',
-    suggestedAmount: 800000,
-    defaultFutureOffset: 0,
+    name: 'Tasación',
+    range: '0,2% – 0,3%',
+    pctMid: 0.0025,
+    description:
+      'Evaluación técnica independiente del valor comercial de la vivienda.',
   },
   {
-    label: 'Disminuyeron mis gastos fijos',
-    category: 'positive',
-    type: 'income',
-    frequency: 'recurring',
-    suggestedAmount: 150000,
-    defaultFutureOffset: 0,
-  },
-];
-
-const NEGATIVE_EVENT_PRESETS: PresetEventOption[] = [
-  {
-    label: 'Tuve un gasto inesperado hoy',
-    category: 'negative',
-    type: 'expense',
-    frequency: 'once',
-    suggestedAmount: 500000,
-    defaultFutureOffset: 0,
+    name: 'Notaría',
+    range: '0,2% – 0,4%',
+    pctMid: 0.003,
+    description:
+      'Legalización y firma de la escritura de compraventa e hipoteca.',
   },
   {
-    label: 'Tendré un gasto programado a futuro',
-    category: 'negative',
-    type: 'expense',
-    frequency: 'once',
-    suggestedAmount: 800000,
-    defaultFutureOffset: 2,
+    name: 'Inscripción en el Conservador',
+    range: '0,3% – 0,5%',
+    pctMid: 0.004,
+    description:
+      'Registro oficial para que la propiedad quede inscrita a tu nombre.',
   },
   {
-    label: 'Aumentó mi arriendo u obligación',
-    category: 'negative',
-    type: 'expense',
-    frequency: 'recurring',
-    suggestedAmount: 120000,
-    defaultFutureOffset: 0,
+    name: 'Seguros asociados',
+    range: 'En el dividendo',
+    pctMid: 0,
+    description:
+      'Seguro de desgravamen e incendio/sismo incluidos en el dividendo mensual.',
   },
-];
+] as const;
 
 export const RoadHomeTab: React.FC = () => {
+  const { isDesktopWeb } = useViewport();
   const {
-    archetype,
     metrics,
     deposits,
     events,
+    baseMonthlyIncome,
+    baseMonthlyExpenses,
+    monthlySavingsGoalCLP,
+    ufValueCLP,
     unlockThresholdPercent,
-    addDeposit,
+    updateMonthlySavingsGoal,
     addFinancialEvent,
     removeFinancialEvent,
     setActiveTab,
   } = useApp();
 
-  // Modal Depositar
-  const [isDepositModalOpen, setIsDepositModalOpen] = useState(false);
-  const [depositAmountInput, setDepositAmountInput] = useState('500000');
-  const [depositError, setDepositError] = useState('');
+  // Modal de depósito Bci + Bci Pass
+  const [isDepositOpen, setIsDepositOpen] = useState(false);
 
-  // Acordeón de cambios en la economía
-  const [isEconomyAccordionOpen, setIsEconomyAccordionOpen] = useState(false);
+  // Modal de historial agrupado por mes
+  const [isHistoryOpen, setIsHistoryOpen] = useState(false);
 
-  // Modal para agregar evento
-  const [isEventModalOpen, setIsEventModalOpen] = useState(false);
-  const [eventCategory, setEventCategory] = useState<EventCategory>('positive');
-  const [eventTitle, setEventTitle] = useState('Me aumentaron el sueldo');
-  const [eventType, setEventType] = useState<EventType>('income');
-  const [eventFrequency, setEventFrequency] = useState<EventFrequency>('recurring');
-  const [eventAmountInput, setEventAmountInput] = useState('300000');
-  const [eventMonthOffset, setEventMonthOffset] = useState<number>(0);
-  const [eventError, setEventError] = useState('');
+  // Bottom sheet de edición de ahorro mensual
+  const [isEditSavingsOpen, setIsEditSavingsOpen] = useState(false);
+  const [draftMonthlyGoalCLP, setDraftMonthlyGoalCLP] = useState<number>(
+    monthlySavingsGoalCLP
+  );
 
-  // Modal de lectura de cápsula educativa
-  const [selectedArticle, setSelectedArticle] = useState<EducationArticle | null>(null);
+  const draftSavingsAssessment = useMemo(
+    () =>
+      assessMonthlySavingsGoal(
+        draftMonthlyGoalCLP,
+        baseMonthlyIncome,
+        baseMonthlyExpenses
+      ),
+    [draftMonthlyGoalCLP, baseMonthlyIncome, baseMonthlyExpenses]
+  );
 
-  const handleSelectPresetEvent = (preset: PresetEventOption) => {
-    setEventCategory(preset.category);
-    setEventTitle(preset.label);
-    setEventType(preset.type);
-    setEventFrequency(preset.frequency);
-    setEventAmountInput(String(preset.suggestedAmount));
-    setEventMonthOffset(preset.defaultFutureOffset);
-    setEventError('');
+  const handleOpenEditSavings = () => {
+    setDraftMonthlyGoalCLP(monthlySavingsGoalCLP);
+    setIsEditSavingsOpen(true);
   };
 
-  const handleConfirmDeposit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const numeric = Number(depositAmountInput.replace(/[^\d]/g, '').trim());
-    if (!Number.isFinite(numeric) || numeric <= 0) {
-      setDepositError('Ingresa un monto mayor a $0.');
-      return;
-    }
-    setDepositError('');
-    addDeposit(numeric, 'Depósito en Ahorro Vivienda');
-    setIsDepositModalOpen(false);
+  const handleSaveMonthlyGoal = () => {
+    if (!draftSavingsAssessment.canConfirm) return;
+    updateMonthlySavingsGoal(draftMonthlyGoalCLP);
+    setIsEditSavingsOpen(false);
+  };
+
+  // Modal compacto de Imprevistos del mes (Gasto inesperado (-) / Ingreso sorpresa (+))
+  const [isEventModalOpen, setIsEventModalOpen] = useState(false);
+  const [eventMode, setEventMode] = useState<EventCategory>('negative');
+  const [eventAmountInput, setEventAmountInput] = useState('');
+  const [eventError, setEventError] = useState('');
+
+  // Costos adicionales desplegables estilo Instagram ("... Ver más" / "Ver menos")
+  const [isCostsExpanded, setIsCostsExpanded] = useState(false);
+
+  const currentSavingsUF =
+    metrics.ufValueCLP > 0 ? metrics.currentSavings / metrics.ufValueCLP : 0;
+
+  const recentMovements = useMemo(
+    () => buildUnifiedSavingsMovements(deposits, events, ufValueCLP),
+    [deposits, events, ufValueCLP]
+  );
+
+  const parsedEventAmount = useMemo(
+    () => Number(eventAmountInput.replace(/[^\d]/g, '')) || 0,
+    [eventAmountInput]
+  );
+
+  const parsedEventUF =
+    ufValueCLP > 0 ? parsedEventAmount / ufValueCLP : 0;
+
+  const handleOpenEventModal = () => {
+    setEventMode('negative');
+    setEventAmountInput('');
+    setEventError('');
+    setIsEventModalOpen(true);
+  };
+
+  const handleSwitchEventMode = (mode: EventCategory) => {
+    setEventMode(mode);
+    setEventError('');
   };
 
   const handleConfirmEvent = (e: React.FormEvent) => {
     e.preventDefault();
-    const numeric = Number(eventAmountInput.replace(/[^\d]/g, '').trim());
-    if (!Number.isFinite(numeric) || numeric <= 0) {
-      setEventError('Ingresa un monto válido mayor a $0.');
-      return;
-    }
-    if (!eventTitle.trim()) {
-      setEventError('Selecciona el acontecimiento.');
+    if (!Number.isFinite(parsedEventAmount) || parsedEventAmount <= 0) {
+      setEventError('Ingresa un monto mayor a $0.');
       return;
     }
 
-    const dateLabel =
-      eventMonthOffset === 0
-        ? 'Mes actual'
-        : eventMonthOffset === 1
-        ? 'Próximo mes'
-        : `En ${eventMonthOffset} meses`;
+    const isExpense = eventMode === 'negative';
+    // Si es gasto inesperado y hay saldo acumulado, descuenta protegiendo >= $0.
+    // Si el saldo es $0, se registra en el mes (offset 1) para recalcular el plazo inmediatamente.
+    const appliesToCurrentBalance = !isExpense || metrics.currentSavings > 0;
+    const effectiveAmount =
+      isExpense && metrics.currentSavings > 0
+        ? Math.min(parsedEventAmount, metrics.currentSavings)
+        : parsedEventAmount;
 
     addFinancialEvent({
-      title: eventTitle.trim(),
-      category: eventCategory,
-      type: eventType,
-      frequency: eventFrequency,
-      amountCLP: numeric,
-      effectiveMonthOffset: eventFrequency === 'once' ? eventMonthOffset : 0,
-      dateLabel,
+      title: isExpense ? 'Gasto inesperado' : 'Ingreso sorpresa',
+      category: eventMode,
+      type: isExpense ? 'expense' : 'income',
+      frequency: 'once',
+      amountCLP: effectiveAmount,
+      effectiveMonthOffset: appliesToCurrentBalance ? 0 : 1,
+      dateLabel: 'Hoy · Simulación',
     });
 
+    setEventAmountInput('');
     setEventError('');
     setIsEventModalOpen(false);
   };
 
-  const typeLabel =
-    archetype.propertyType === 'casa'
-      ? 'Casa'
-      : archetype.propertyType === 'parcela'
-      ? 'Parcela'
-      : archetype.propertyType === 'terreno'
-      ? 'Terreno'
-      : 'Depto';
+  const formattedRemainingTime =
+    metrics.downPaymentTargetCLP <= 0
+      ? 'Define tu hogar'
+      : metrics.isGoalReached
+      ? '¡Pie listo!'
+      : formatDurationYearsMonths(metrics.estimatedMonthsRemaining);
 
-  const locationLabel = archetype.communes[0] || archetype.region || 'Ñuñoa';
+  const isExpenseMode = eventMode === 'negative';
 
-  // Monto restante para el umbral de desbloqueo (85%)
-  const amountNeededForUnlock = Math.max(
-    0,
-    Math.ceil(
-      (metrics.downPaymentTargetCLP * unlockThresholdPercent) / 100 -
-        metrics.currentSavings
-    )
-  );
+  const piggyBlock = (
+    <section
+      aria-label="Progreso del pie en alcancía digital"
+      className="pt-1 pb-1.5 flex flex-col items-center text-center"
+    >
+      <PiggyBankProgress
+        progress={metrics.savingsProgress}
+        unlockThresholdPercent={unlockThresholdPercent}
+      />
 
-  const hasNegativeEvents = events.some((e) => e.category === 'negative');
+      {/* Porcentaje grande (34px bold verde #28A745) + equivalencia UF / CLP debajo de las patas */}
+      <div className="mt-1.5 space-y-0.5 w-full">
+        <p className="bci-title-lg text-[var(--green-normal)] leading-none tracking-tight">
+          {metrics.savingsProgress}%
+        </p>
 
-  return (
-    <div className="flex flex-col min-h-full">
-      {/* Banner persistente de casas desbloqueadas (si aplica) */}
-      <UnlockPersistentBanner />
-
-      <div className="px-4 py-4 space-y-4">
-        {/* Encabezado limpio de Paso 2 */}
-        <div className="flex items-center justify-between gap-2">
-          <div>
-            <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[var(--green-dark)] bg-[var(--green-20)] px-2.5 py-0.5 rounded-full">
-              Paso 2 de 3 · Mi ahorro
-            </span>
-            <h1 className="text-xl font-bold text-[var(--gray-dark)] mt-1">
-              Juntando el pie
-            </h1>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('mi-casa')}
-            className="text-xs font-bold text-[var(--blue-dark)] hover:underline flex items-center gap-1 min-h-[44px] cursor-pointer"
-          >
-            <Building2 className="w-4 h-4" />
-            <span>Cambiar casa</span>
-          </button>
-        </div>
-
-        {/* =================================================================== */}
-        {/* 1. TARJETA PRINCIPAL: META, AHORRO ACTUAL Y BOTÓN DEPOSITAR */}
-        {/* =================================================================== */}
-        <section
-          aria-labelledby="savings-main-heading"
-          className="rounded-3xl bg-white border border-[var(--gray-semilight)] p-4 shadow-xs space-y-3.5"
-        >
-          <div className="flex items-start justify-between gap-2">
-            <div>
-              <span className="text-xs font-semibold text-[var(--gray-semidark)] block">
-                Tu meta: {typeLabel} en {locationLabel}
-              </span>
-              <h2
-                id="savings-main-heading"
-                className="text-2xl font-bold text-[var(--gray-dark)] leading-tight mt-0.5"
-              >
-                {formatCLP(metrics.currentSavings)}
-              </h2>
-              <span className="text-xs text-[var(--gray-semidark)]">
-                de {formatCLP(metrics.downPaymentTargetCLP)} (Pie {metrics.downPaymentPercentage}%)
-              </span>
-            </div>
-
-            <div className="text-right">
-              <span className="text-lg font-bold text-[var(--green-dark)] block">
-                {metrics.savingsProgress}%
-              </span>
-              <span className="text-xs font-semibold text-[var(--blue-dark)] bg-[var(--blue-20)] px-2 py-0.5 rounded-full inline-block">
-                Meta: {formatUF(metrics.downPaymentTargetUF)}
-              </span>
-            </div>
-          </div>
-
-          {/* Barra de progreso visual con marcador visible del umbral */}
-          <div className="space-y-1.5 pt-1">
-            <div className="relative h-4 w-full rounded-full bg-[var(--gray-light)] overflow-hidden border border-[var(--gray-semilight)]">
-              <div
-                className="h-full rounded-full bg-[var(--green-dark)] transition-all duration-500"
-                style={{ width: `${Math.min(100, metrics.savingsProgress)}%` }}
-              />
-              {/* Marcador visible al 85% */}
-              <div
-                title={`Desbloqueas Explorar (${unlockThresholdPercent}%)`}
-                className="top-0 bottom-0 w-1 bg-[var(--blue-dark)] z-10"
-                style={{ left: `${unlockThresholdPercent}%`, position: 'absolute' }}
-              />
-            </div>
-
-            <div className="flex items-center justify-between text-xs text-[var(--gray-semidark)] font-medium">
-              <span>$0</span>
-              <span className="text-[var(--blue-dark)] font-bold text-xs flex items-center gap-1">
-                <Sparkles className="w-3 h-3" />
-                Desbloqueas Explorar ({unlockThresholdPercent}%)
-              </span>
-              <span className="font-semibold">Pie 100%</span>
-            </div>
-          </div>
-
-          {/* Botón primario dominante: Depositar (48px) */}
-          <div className="pt-2">
-            <button
-              type="button"
-              onClick={() => setIsDepositModalOpen(true)}
-              className="bci-btn-primary w-full shadow-xs cursor-pointer text-base flex items-center justify-center gap-2 rounded-2xl"
-            >
-              <Plus className="w-5 h-5 stroke-[2.5] shrink-0" />
-              <span>Depositar</span>
-              <span className="text-xs font-normal opacity-85 ml-1">
-                (Simulación)
-              </span>
-            </button>
-          </div>
-        </section>
-
-        {/* =================================================================== */}
-        {/* 2. TARJETA "PRÓXIMO HITO" */}
-        {/* =================================================================== */}
-        <section className="rounded-2xl bg-[var(--gray-light)] border border-[var(--gray-semilight)] p-3.5 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
-            <div
-              className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
-                metrics.isHomeMarketUnlocked
-                  ? 'bg-[var(--green-20)] text-[var(--green-dark)]'
-                  : 'bg-[var(--blue-20)] text-[var(--blue-dark)]'
-              }`}
-            >
-              {metrics.isHomeMarketUnlocked ? (
-                <Sparkles className="w-5 h-5" />
-              ) : (
-                <Lock className="w-5 h-5" />
-              )}
-            </div>
-            <div className="min-w-0">
-              <span className="text-xs font-bold text-[var(--gray-semidark)] uppercase tracking-wider block">
-                Próximo hito
-              </span>
-              {!metrics.isHomeMarketUnlocked ? (
-                <p className="text-xs font-bold text-[var(--gray-dark)] leading-tight">
-                  Te faltan {formatCLP(amountNeededForUnlock)} para desbloquear Explorar casas
-                </p>
-              ) : metrics.savingsProgress < 100 ? (
-                <p className="text-xs font-bold text-[var(--gray-dark)] leading-tight">
-                  ¡Explorar desbloqueado! Te faltan {formatCLP(metrics.remainingAmount)} para el pie total
-                </p>
-              ) : (
-                <p className="text-xs font-bold text-[var(--green-dark)] leading-tight">
-                  ¡Pie 100% completado! Ya puedes simular tu crédito hipotecario
-                </p>
-              )}
-            </div>
-          </div>
-
-          {metrics.isHomeMarketUnlocked ? (
-            <button
-              type="button"
-              onClick={() => setActiveTab('homemarket')}
-              className="px-3 py-1.5 rounded-xl bg-[var(--green-dark)] text-white text-xs font-bold shrink-0 flex items-center gap-1 cursor-pointer"
-            >
-              <span>Explorar</span>
-              <ArrowRight className="w-3.5 h-3.5" />
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => setIsDepositModalOpen(true)}
-              className="px-3 py-1.5 rounded-xl border border-[var(--blue-dark)] text-[var(--blue-dark)] text-xs font-bold shrink-0 hover:bg-[var(--blue-20)] transition-colors cursor-pointer"
-            >
-              Abonar
-            </button>
-          )}
-        </section>
-
-        {/* =================================================================== */}
-        {/* 3. PROYECCIÓN EN UNA FRASE */}
-        {/* =================================================================== */}
-        <section className="rounded-2xl bg-white border border-[var(--gray-semilight)] p-3.5 flex items-center justify-between gap-3 shadow-2xs">
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-[var(--blue-20)] text-[var(--blue-dark)] flex items-center justify-center shrink-0">
-              <Clock className="w-4 h-4" />
-            </div>
-            <div>
-              <p className="text-xs font-bold text-[var(--gray-dark)] leading-snug">
-                {metrics.isGoalReached ? (
-                  '¡Completaste tu pie ahorrado!'
-                ) : metrics.estimatedMonthsRemaining !== null ? (
-                  <>
-                    A este ritmo lo logras en{' '}
-                    <strong>{metrics.estimatedMonthsRemaining} meses</strong>{' '}
-                    ({metrics.estimatedCompletionDate})
-                  </>
-                ) : (
-                  'Aumenta tu capacidad mensual para proyectar tu fecha'
-                )}
-              </p>
-              <p className="text-xs text-[var(--gray-semidark)]">
-                Ahorro base mensual: {formatCLP(metrics.monthlySavingCapacity)}
-              </p>
-            </div>
-          </div>
-
-          <span
-            className={`text-xs font-bold px-2 py-0.5 rounded-full shrink-0 ${
-              hasNegativeEvents
-                ? 'bg-[var(--yellow-20)] text-[var(--yellow-normal)] border border-[var(--yellow-60)]'
-                : 'bg-[var(--green-20)] text-[var(--green-dark)]'
-            }`}
-          >
-            {hasNegativeEvents ? 'Ruta adaptada' : 'Buen ritmo'}
+        <p className="bci-body leading-snug">
+          <strong className="font-bold text-[var(--gray-dark)]">
+            {formatUF(currentSavingsUF, 0)}
+          </strong>{' '}
+          <span className="font-normal text-[var(--gray-semidark)]">
+            / {formatCLP(metrics.currentSavings)} CLP
           </span>
-        </section>
+        </p>
 
-        {/* =================================================================== */}
-        {/* 4. ACORDEÓN: ¿ALGO CAMBIÓ EN TU ECONOMÍA? (SECUNDARIO) */}
-        {/* =================================================================== */}
-        <section className="rounded-2xl bg-white border border-[var(--gray-semilight)] overflow-hidden shadow-2xs">
-          <button
-            type="button"
-            onClick={() => setIsEconomyAccordionOpen((prev) => !prev)}
-            aria-expanded={isEconomyAccordionOpen}
-            className="w-full p-4 flex items-center justify-between text-left hover:bg-[var(--gray-light)]/50 transition-colors cursor-pointer min-h-[48px]"
-          >
-            <div className="flex items-center gap-2.5">
-              <div className="w-8 h-8 rounded-lg bg-[var(--blue-20)] text-[var(--blue-dark)] flex items-center justify-center">
-                <Wallet className="w-4 h-4" />
-              </div>
-              <div>
-                <p className="text-xs font-bold text-[var(--gray-dark)]">
-                  ¿Algo cambió en tu economía?
-                </p>
-                <p className="text-xs text-[var(--gray-semidark)]">
-                  {events.length > 0
-                    ? `${events.length} cambios simulados registrados`
-                    : 'Aumento de sueldo, bono o gasto inesperado'}
-                </p>
-              </div>
-            </div>
-
-            {isEconomyAccordionOpen ? (
-              <ChevronUp className="w-5 h-5 text-[var(--gray-semidark)]" />
-            ) : (
-              <ChevronDown className="w-5 h-5 text-[var(--gray-semidark)]" />
-            )}
-          </button>
-
-          {isEconomyAccordionOpen && (
-            <div className="p-4 pt-1 border-t border-[var(--gray-light)] space-y-3">
-              <p className="text-xs text-[var(--gray-semidark)] leading-relaxed">
-                Prueba escenarios de la vida real. Tu ruta se recalculará automáticamente sin perder el dinero acumulado.
-              </p>
-
-              <button
-                type="button"
-                onClick={() => setIsEventModalOpen(true)}
-                className="w-full min-h-[44px] rounded-xl border border-[var(--blue-dark)] text-[var(--blue-dark)] hover:bg-[var(--blue-20)] text-xs font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer"
-              >
-                <Plus className="w-4 h-4" />
-                <span>Simular cambio o imprevisto</span>
-              </button>
-
-              {/* Lista de eventos registrados con opción de eliminar/deshacer */}
-              {events.length > 0 && (
-                <div className="space-y-2 pt-2 border-t border-[var(--gray-light)]">
-                  <span className="text-xs font-bold text-[var(--gray-semidark)] uppercase tracking-wider block">
-                    Escenarios activos:
-                  </span>
-                  {events.map((ev) => (
-                    <div
-                      key={ev.id}
-                      className="p-2.5 rounded-xl bg-[var(--gray-light)] border border-[var(--gray-semilight)] flex items-center justify-between gap-2 text-xs"
-                    >
-                      <div className="flex items-center gap-2 min-w-0">
-                        {ev.category === 'positive' ? (
-                          <TrendingUp className="w-4 h-4 text-[var(--green-dark)] shrink-0" />
-                        ) : (
-                          <TrendingDown className="w-4 h-4 text-[var(--red-normal)] shrink-0" />
-                        )}
-                        <div className="min-w-0 truncate">
-                          <p className="font-bold text-[var(--gray-dark)] truncate">
-                            {ev.title}
-                          </p>
-                          <span className="text-xs text-[var(--gray-semidark)]">
-                            {ev.category === 'positive' ? '+' : '-'}
-                            {formatCLP(ev.amountCLP)}{' '}
-                            {ev.frequency === 'recurring' ? '/mes' : `(${ev.dateLabel})`}
-                          </span>
-                        </div>
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={() => removeFinancialEvent(ev.id)}
-                        title="Revertir este escenario"
-                        className="p-2 text-[var(--gray-semidark)] hover:text-[var(--red-normal)] min-h-[44px] min-w-[44px] flex items-center justify-center cursor-pointer"
-                      >
-                        <Undo2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-        </section>
-
-        {/* =================================================================== */}
-        {/* 5. CÁPSULAS EDUCATIVAS AL FINAL */}
-        {/* =================================================================== */}
-        <section className="space-y-2.5 pt-2">
-          <div className="flex items-center justify-between">
-            <h2 className="text-xs font-bold text-[var(--gray-semidark)] uppercase tracking-wider flex items-center gap-1.5">
-              <HelpCircle className="w-3.5 h-3.5" />
-              Aprende sobre tu primera vivienda
-            </h2>
-          </div>
-
-          <div className="grid grid-cols-2 gap-2.5">
-            {EDUCATION_ARTICLES.slice(0, 4).map((art) => (
-              <button
-                key={art.id}
-                type="button"
-                onClick={() => setSelectedArticle(art)}
-                className="p-3 rounded-2xl border border-[var(--gray-semilight)] bg-white text-left hover:bg-[var(--blue-20)] hover:border-[var(--blue-40)] transition-colors flex flex-col justify-between min-h-[96px] cursor-pointer"
-              >
-                <div>
-                  <span className="text-xs font-bold text-[var(--blue-dark)] block uppercase tracking-wider">
-                    {art.category}
-                  </span>
-                  <p className="text-xs font-bold text-[var(--gray-dark)] mt-0.5 line-clamp-2">
-                    {art.title}
-                  </p>
-                </div>
-                <span className="text-xs text-[var(--gray-semidark)] mt-1">
-                  Leer {art.readTime}
-                </span>
-              </button>
-            ))}
-          </div>
-        </section>
+        {metrics.downPaymentTargetUF > 0 && (
+          <p className="bci-footnote font-semibold text-[var(--gray-semidark)]">
+            Meta pie ({metrics.downPaymentPercentage}%):{' '}
+            {formatUF(metrics.downPaymentTargetUF)} ·{' '}
+            {formatCLP(metrics.downPaymentTargetCLP)}
+          </p>
+        )}
       </div>
 
-      {/* =================================================================== */}
-      {/* MODAL: DEPOSITAR (SIMULACIÓN) */}
-      {/* =================================================================== */}
-      <ModalDialog
-        isOpen={isDepositModalOpen}
-        onClose={() => setIsDepositModalOpen(false)}
-        title="Depositar en tu ahorro"
-        subtitle="Simula un abono para hacer crecer tu pie"
+      {metrics.isHomeMarketUnlocked && (
+        <button
+          type="button"
+          onClick={() => setActiveTab('homemarket')}
+          className="mt-2 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[var(--green-20)] border border-[var(--green-normal)] bci-micro font-bold text-[var(--green-dark)] hover:bg-[var(--green-normal)] hover:text-white transition-colors cursor-pointer"
+        >
+          <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+          <span>HomeMarket desbloqueado · Explorar</span>
+          <ArrowRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+        </button>
+      )}
+    </section>
+  );
+
+  const depositButton = (
+    <button
+      type="button"
+      onClick={() => setIsDepositOpen(true)}
+      className="bci-btn-primary w-full min-h-[50px] shadow-xs"
+    >
+      <Plus className="w-5 h-5 stroke-[2.5]" aria-hidden="true" />
+      <span>Depositar a mi ahorro</span>
+    </button>
+  );
+
+  const unexpectedEventsButton = (
+    <button
+      type="button"
+      onClick={handleOpenEventModal}
+      className="w-full min-h-[50px] rounded-full px-[18px] py-3 bg-[#FF8133] hover:bg-[#E06B22] active:bg-[#C8500A] text-white bci-body font-bold inline-flex items-center justify-center gap-2 shadow-xs transition-colors cursor-pointer"
+    >
+      <span aria-hidden="true">±</span>
+      <span>Imprevistos del mes</span>
+    </button>
+  );
+
+  const twoColumnStatsRow = (
+    <section
+      aria-label="Resumen de plazo y últimos movimientos"
+      className={`grid grid-cols-2 ${isDesktopWeb ? 'gap-4' : 'gap-3'} items-stretch`}
+    >
+      {/* Mitad izquierda (50%): Tiempo estimado restante */}
+      <div className="bci-card rounded-3xl p-4 flex flex-col justify-between gap-2 min-w-0">
+        <div className="space-y-1">
+          <h2 className="bci-footnote font-bold text-[var(--gray-semidark)]">
+            Tiempo estimado
+          </h2>
+          <p className="bci-body font-extrabold text-[var(--gray-dark)] leading-tight">
+            {formattedRemainingTime}
+          </p>
+          <p className="bci-micro font-bold text-[var(--gray-semidark)] leading-snug">
+            {formatCLP(metrics.monthlySavingCapacity)}/mes
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={handleOpenEditSavings}
+          aria-label={`Cambiar ahorro mensual actual de ${formatCLP(metrics.monthlySavingCapacity)}`}
+          className="inline-flex items-center gap-1 self-start bci-footnote font-bold text-[var(--blue-dark)] hover:underline min-h-[32px] cursor-pointer bg-transparent border-0 p-0"
+        >
+          <Edit3 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+          <span>Cambiar</span>
+        </button>
+      </div>
+
+      {/* Mitad derecha (50%): Últimos depósitos (abre DepositHistoryModal) */}
+      <button
+        type="button"
+        onClick={() => setIsHistoryOpen(true)}
+        aria-label="Ver historial de depósitos y movimientos agrupado por mes"
+        className="bci-card rounded-3xl p-4 flex flex-col justify-between gap-2 text-left hover:border-[var(--blue-normal)] active:scale-[0.99] transition-all cursor-pointer min-w-0"
       >
-        <form onSubmit={handleConfirmDeposit} className="space-y-4 pt-1">
-          <div>
-            <label
-              htmlFor="deposit-amount"
-              className="block text-xs font-semibold text-[var(--gray-dark)] mb-1"
+        <div className="space-y-1.5 w-full min-w-0">
+          <h2 className="bci-footnote font-bold text-[var(--gray-semidark)]">
+            Últimos depósitos
+          </h2>
+
+          {recentMovements.length === 0 ? (
+            <p className="bci-footnote font-semibold text-[var(--gray-semidark)] leading-snug">
+              Sin depósitos aún
+            </p>
+          ) : (
+            <ul role="list" className="space-y-1 m-0 p-0 list-none">
+              {recentMovements.slice(0, 2).map((mov) => {
+                const isNeg = mov.kind === 'unexpected_expense';
+                return (
+                  <li
+                    key={mov.id}
+                    className="flex flex-col leading-tight min-w-0"
+                  >
+                    <span
+                      className={`bci-footnote font-extrabold truncate ${
+                        isNeg
+                          ? 'text-[var(--red-normal)]'
+                          : 'text-[var(--green-dark)]'
+                      }`}
+                    >
+                      {isNeg ? '-' : '+'}
+                      {formatCLP(Math.abs(mov.signedAmountCLP))}
+                    </span>
+                    <span className="bci-micro font-semibold text-[var(--gray-semidark)] truncate">
+                      {mov.typeLabel} · {formatUF(mov.amountUF, 1)}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+
+        <span className="inline-flex items-center gap-1 bci-footnote font-bold text-[var(--blue-dark)] min-h-[32px]">
+          <span>Ver historial</span>
+          <ArrowRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+        </span>
+      </button>
+    </section>
+  );
+
+  const additionalCostsSection = (
+    <section
+      aria-labelledby="extra-costs-heading"
+      className="rounded-2xl bg-[var(--gray-light)]/75 border border-[var(--border-header)] p-3.5 space-y-2.5"
+    >
+      <div className="flex items-center gap-2">
+        <Info
+          className="w-4 h-4 text-[var(--blue-dark)] shrink-0"
+          aria-hidden="true"
+        />
+        <h2
+          id="extra-costs-heading"
+          className="bci-secondary font-bold text-[var(--gray-dark)]"
+        >
+          Costos adicionales al pie
+        </h2>
+      </div>
+
+      <p className="bci-footnote text-[var(--gray-semidark)] leading-relaxed">
+        Además del pie, comprar una vivienda contempla costos operacionales
+        referenciales cercanos al 2,5% – 3,5% del valor de la propiedad
+        {!isCostsExpanded ? (
+          <>
+            {' '}
+            <button
+              type="button"
+              onClick={() => setIsCostsExpanded(true)}
+              aria-expanded={false}
+              className="inline bci-footnote font-bold text-[var(--blue-dark)] hover:underline cursor-pointer bg-transparent border-0 p-0"
             >
-              Monto a abonar (CLP)
-            </label>
-            <input
-              id="deposit-amount"
-              type="text"
-              inputMode="numeric"
-              value={depositAmountInput}
-              onChange={(e) =>
-                setDepositAmountInput(
-                  e.target.value.replace(/[^\d]/g, '').replace(/\B(?=(\d{3})+(?!\d))/g, '.')
-                )
-              }
-              className="bci-input !text-lg !font-bold"
-              placeholder="$500.000"
-              autoFocus
-            />
-            {depositError && (
-              <p className="text-xs text-[var(--red-normal)] font-medium mt-1">
-                {depositError}
+              ... Ver más
+            </button>
+          </>
+        ) : (
+          '. Aquí tienes el detalle simple para planificar:'
+        )}
+      </p>
+
+      {isCostsExpanded && (
+        <div className="space-y-2 pt-1">
+          <ul role="list" className="space-y-2 m-0 p-0 list-none">
+            {ADDITIONAL_COST_ITEMS.map((item) => {
+              const estCLP =
+                item.pctMid > 0
+                  ? Math.round(metrics.propertyEstimatedPriceCLP * item.pctMid)
+                  : 0;
+              return (
+                <li
+                  key={item.name}
+                  className="rounded-xl bg-white border border-[var(--border-header)] p-3 space-y-1"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="bci-footnote font-bold text-[var(--gray-dark)]">
+                      {item.name}
+                    </span>
+                    <span className="bci-footnote font-bold text-[var(--blue-dark)] shrink-0">
+                      {item.range}
+                    </span>
+                  </div>
+                  <p className="bci-footnote text-[var(--gray-semidark)]">
+                    {item.description}
+                  </p>
+                  {estCLP > 0 && (
+                    <p className="bci-micro font-bold text-[var(--gray-dark)]">
+                      Ref.: {formatCLP(estCLP)} (
+                      {formatUF(estCLP / Math.max(1, metrics.ufValueCLP), 0)})
+                    </p>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+
+          <button
+            type="button"
+            onClick={() => setIsCostsExpanded(false)}
+            aria-expanded={true}
+            className="bci-footnote font-bold text-[var(--blue-dark)] hover:underline cursor-pointer bg-transparent border-0 p-0"
+          >
+            Ver menos
+          </button>
+        </div>
+      )}
+    </section>
+  );
+
+  return (
+    <div
+      className={
+        isDesktopWeb
+          ? 'w-full min-h-[calc(100dvh-95px)] bg-[var(--surface-page)] py-8 px-6'
+          : 'px-4 py-3.5 space-y-3.5 pb-6 bg-[var(--surface-page)] min-h-full'
+      }
+    >
+      {isDesktopWeb ? (
+        <div className="max-w-6xl mx-auto space-y-6">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <h1 className="bci-title-section text-[var(--gray-dark)]">
+                Mi ahorro
+              </h1>
+              <p className="bci-secondary text-[var(--gray-semidark)]">
+                Sigue el llenado de tu pie y ajusta tu ritmo cuando lo
+                necesites.
               </p>
-            )}
+            </div>
+            <span className="px-3 py-1 rounded-full bg-white border border-[var(--border-card)] bci-micro font-bold text-[var(--gray-semidark)]">
+              Simulación
+            </span>
           </div>
 
-          {/* Accesos rápidos de montos */}
-          <div className="grid grid-cols-3 gap-2">
-            {[300000, 500000, 1000000].map((amt) => (
-              <button
-                key={amt}
-                type="button"
-                onClick={() => setDepositAmountInput(formatCLP(amt).replace('$', ''))}
-                className="py-2 px-2 rounded-xl border border-[var(--gray-semilight)] text-xs font-bold text-[var(--gray-dark)] hover:bg-[var(--blue-20)] hover:border-[var(--blue-40)] transition-colors min-h-[44px] cursor-pointer"
-              >
-                +{formatCLP(amt)}
-              </button>
-            ))}
+          <div className="grid grid-cols-12 gap-8 items-start">
+            {/* Columna izquierda (5 cols): Chanchito sin tarjeta blanca + botones principales */}
+            <div className="col-span-5 space-y-4">
+              {piggyBlock}
+              <div className="space-y-3 pt-1">
+                {depositButton}
+                {unexpectedEventsButton}
+              </div>
+            </div>
+
+            {/* Columna derecha (7 cols): Fila 50/50 + Costos adicionales */}
+            <div className="col-span-7 space-y-5">
+              {twoColumnStatsRow}
+              {additionalCostsSection}
+            </div>
+          </div>
+        </div>
+      ) : (
+        <>
+          {/* Cabecera compacta */}
+          <div className="flex items-center justify-between gap-2">
+            <h1 className="bci-title-section text-[var(--gray-dark)]">
+              Mi ahorro
+            </h1>
+            <span className="px-2.5 py-0.5 rounded-full bg-white border border-[var(--border-card)] bci-micro font-bold text-[var(--gray-semidark)]">
+              Simulación
+            </span>
           </div>
 
-          <div className="pt-2 flex flex-col gap-2">
-            <button type="submit" className="bci-btn-primary w-full cursor-pointer">
-              Confirmar depósito
+          {piggyBlock}
+          {depositButton}
+          {twoColumnStatsRow}
+          {unexpectedEventsButton}
+          {additionalCostsSection}
+        </>
+      )}
+
+      {/* ==================== FLUJO DE DEPÓSITO BCI + BCI PASS ==================== */}
+      <DepositFlowModal
+        isOpen={isDepositOpen}
+        onClose={() => setIsDepositOpen(false)}
+      />
+
+      {/* ==================== MODAL: HISTORIAL DE DEPÓSITOS POR MES ==================== */}
+      <DepositHistoryModal
+        isOpen={isHistoryOpen}
+        onClose={() => setIsHistoryOpen(false)}
+        deposits={deposits}
+        events={events}
+        ufValueCLP={ufValueCLP}
+        onRemoveEvent={removeFinancialEvent}
+        onStartFirstDeposit={() => setIsDepositOpen(true)}
+      />
+
+      {/* ==================== BOTTOM SHEET: EDITAR AHORRO MENSUAL ==================== */}
+      <ModalDialog
+        isOpen={isEditSavingsOpen}
+        onClose={() => setIsEditSavingsOpen(false)}
+        title="Cambiar ahorro mensual"
+        subtitle="Recalcula al instante tu plazo estimado"
+      >
+        <div className="space-y-4">
+          <MonthlySavingsEditorForm
+            amountCLP={draftMonthlyGoalCLP}
+            onChangeAmount={setDraftMonthlyGoalCLP}
+            monthlyIncomeCLP={baseMonthlyIncome}
+            monthlyExpensesCLP={baseMonthlyExpenses}
+            ufValueCLP={ufValueCLP}
+            showAccountAnalysis
+            inputId="roadhome-edit-monthly-savings"
+          />
+
+          <div className="flex flex-col gap-2 pt-1">
+            <button
+              type="button"
+              onClick={handleSaveMonthlyGoal}
+              disabled={!draftSavingsAssessment.canConfirm}
+              className="bci-btn-primary w-full min-h-[48px] font-bold"
+            >
+              Guardar nuevo ahorro mensual
             </button>
             <button
               type="button"
-              onClick={() => setIsDepositModalOpen(false)}
-              className="bci-btn-secondary w-full cursor-pointer"
+              onClick={() => setIsEditSavingsOpen(false)}
+              className="bci-btn-secondary w-full"
             >
               Cancelar
             </button>
           </div>
-        </form>
+        </div>
       </ModalDialog>
 
-      {/* =================================================================== */}
-      {/* MODAL: CAMBIO O IMPREVISTO */}
-      {/* =================================================================== */}
+      {/* ==================== MODAL COMPACTO: IMPREVISTOS DEL MES ==================== */}
       <ModalDialog
         isOpen={isEventModalOpen}
         onClose={() => setIsEventModalOpen(false)}
-        title="Simular cambio o imprevisto"
-        subtitle="Evalúa cómo se adapta tu ruta de ahorro"
+        title="Imprevistos del mes"
+        compact
       >
-        <form onSubmit={handleConfirmEvent} className="space-y-3 pt-1">
-          <div className="grid grid-cols-2 gap-2">
+        <form onSubmit={handleConfirmEvent} className="space-y-3.5">
+          {/* Selector de 2 pestañas exactas SIN subtítulo */}
+          <div
+            role="tablist"
+            aria-label="Tipo de imprevisto del mes"
+            className="grid grid-cols-2 gap-2"
+          >
             <button
               type="button"
-              onClick={() => {
-                setEventCategory('positive');
-                handleSelectPresetEvent(POSITIVE_EVENT_PRESETS[0]);
-              }}
-              className={`min-h-[44px] rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
-                eventCategory === 'positive'
-                  ? 'bg-[var(--green-20)] border-[var(--green-dark)] text-[var(--green-dark)]'
-                  : 'bg-white border-[var(--gray-semilight)] text-[var(--gray-semidark)]'
+              role="tab"
+              aria-selected={isExpenseMode}
+              onClick={() => handleSwitchEventMode('negative')}
+              className={`min-h-[46px] px-2.5 py-2 rounded-2xl border-2 bci-footnote font-extrabold text-center transition-colors cursor-pointer ${
+                isExpenseMode
+                  ? 'bg-[#ED0C19] border-[#B50914] text-white shadow-xs'
+                  : 'bg-white border-[var(--border-card)] text-[var(--gray-dark)] hover:bg-[var(--surface-page)]'
               }`}
             >
-              Ingreso favorable (+)
+              Gasto inesperado (-)
             </button>
+
             <button
               type="button"
-              onClick={() => {
-                setEventCategory('negative');
-                handleSelectPresetEvent(NEGATIVE_EVENT_PRESETS[0]);
-              }}
-              className={`min-h-[44px] rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
-                eventCategory === 'negative'
-                  ? 'bg-[var(--red-20)] border-[var(--red-normal)] text-[var(--red-normal)]'
-                  : 'bg-white border-[var(--gray-semilight)] text-[var(--gray-semidark)]'
+              role="tab"
+              aria-selected={!isExpenseMode}
+              onClick={() => handleSwitchEventMode('positive')}
+              className={`min-h-[46px] px-2.5 py-2 rounded-2xl border-2 bci-footnote font-extrabold text-center transition-colors cursor-pointer ${
+                !isExpenseMode
+                  ? 'bg-[#28A745] border-[#1E7E34] text-white shadow-xs'
+                  : 'bg-white border-[var(--border-card)] text-[var(--gray-dark)] hover:bg-[var(--surface-page)]'
               }`}
             >
-              Gasto o imprevisto (-)
+              Ingreso sorpresa (+)
             </button>
           </div>
 
-          {/* Presets sugeridos */}
-          <div className="space-y-1.5">
-            <span className="text-xs font-semibold text-[var(--gray-semidark)] block">
-              Selecciona un escenario típico:
-            </span>
-            <div className="space-y-1">
-              {(eventCategory === 'positive'
-                ? POSITIVE_EVENT_PRESETS
-                : NEGATIVE_EVENT_PRESETS
-              ).map((preset) => (
-                <button
-                  key={preset.label}
-                  type="button"
-                  onClick={() => handleSelectPresetEvent(preset)}
-                  className={`w-full p-2.5 rounded-xl border text-left text-xs font-semibold flex items-center justify-between min-h-[44px] cursor-pointer transition-colors ${
-                    eventTitle === preset.label
-                      ? 'border-[var(--blue-dark)] bg-[var(--blue-20)] text-[var(--blue-dark)]'
-                      : 'border-[var(--gray-semilight)] bg-white text-[var(--gray-dark)] hover:bg-[var(--gray-light)]'
-                  }`}
-                >
-                  <span>{preset.label}</span>
-                  <span className="text-xs font-bold">
-                    {formatCLP(preset.suggestedAmount)}
-                  </span>
-                </button>
-              ))}
-            </div>
-          </div>
-
+          {/* Campo numérico del monto en CLP + equivalencia simple en UF */}
           <div>
             <label
               htmlFor="event-amount-input"
-              className="block text-xs font-semibold text-[var(--gray-dark)] mb-1"
+              className="block bci-footnote font-bold text-[var(--gray-dark)] mb-1"
             >
-              Monto del cambio (CLP)
+              Monto (CLP)
             </label>
-            <input
-              id="event-amount-input"
-              type="text"
-              inputMode="numeric"
-              value={eventAmountInput}
-              onChange={(e) =>
-                setEventAmountInput(e.target.value.replace(/[^\d]/g, ''))
-              }
-              className="bci-input"
-            />
+            <div className="relative">
+              <span
+                aria-hidden="true"
+                className="absolute left-3.5 top-1/2 -translate-y-1/2 bci-body font-bold text-[var(--gray-semidark)]"
+              >
+                $
+              </span>
+              <input
+                id="event-amount-input"
+                type="text"
+                inputMode="numeric"
+                value={
+                  parsedEventAmount > 0
+                    ? parsedEventAmount.toLocaleString('es-CL')
+                    : ''
+                }
+                onChange={(e) => {
+                  setEventAmountInput(e.target.value.replace(/[^\d]/g, ''));
+                  setEventError('');
+                }}
+                placeholder="Ej: 350.000"
+                className={`w-full h-[48px] pl-8 pr-3.5 rounded-2xl border-2 border-[var(--border-card)] focus:outline-none bg-white bci-body font-bold text-[var(--gray-dark)] transition-colors ${
+                  isExpenseMode
+                    ? 'focus:border-[#ED0C19]'
+                    : 'focus:border-[#28A745]'
+                }`}
+              />
+            </div>
+
+            <p className="bci-micro font-semibold text-[var(--gray-semidark)] mt-1">
+              ≈ {formatUF(parsedEventUF, 1)}
+            </p>
+
             {eventError && (
-              <p className="text-xs text-[var(--red-normal)] mt-1">{eventError}</p>
+              <p className="bci-footnote font-bold text-[#ED0C19] mt-1">
+                {eventError}
+              </p>
             )}
           </div>
 
-          <div className="pt-2 flex flex-col gap-2">
-            <button type="submit" className="bci-btn-primary w-full cursor-pointer">
-              Registrar en mi simulación
-            </button>
-            <button
-              type="button"
-              onClick={() => setIsEventModalOpen(false)}
-              className="bci-btn-secondary w-full cursor-pointer"
-            >
-              Cancelar
-            </button>
-          </div>
+          {/* Botón único de acción (rojo #ED0C19 en Gasto inesperado, verde #28A745 en Ingreso sorpresa) */}
+          <button
+            type="submit"
+            disabled={parsedEventAmount <= 0}
+            className={`w-full min-h-[50px] rounded-[14px] px-[18px] py-3 bci-body font-bold text-white transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+              isExpenseMode
+                ? 'bg-[#ED0C19] hover:bg-[#B50914] active:bg-[#990710]'
+                : 'bg-[#28A745] hover:bg-[#28652B] active:bg-[#1E5221]'
+            }`}
+          >
+            {isExpenseMode
+              ? 'Aplicar gasto y recalcular'
+              : 'Aplicar ingreso y recalcular'}
+          </button>
         </form>
       </ModalDialog>
-
-      {/* =================================================================== */}
-      {/* MODAL: LECTURA DE CÁPSULA EDUCATIVA */}
-      {/* =================================================================== */}
-      {selectedArticle && (
-        <ModalDialog
-          isOpen={Boolean(selectedArticle)}
-          onClose={() => setSelectedArticle(null)}
-          title={selectedArticle.title}
-          subtitle={`Tiempo de lectura: ${selectedArticle.readTime}`}
-        >
-          <div className="space-y-4 pt-1 text-xs text-[var(--gray-dark)] leading-relaxed max-h-[70vh] overflow-y-auto pr-1">
-            <div className="p-3.5 rounded-2xl bg-[var(--blue-20)] border border-[var(--blue-40)]">
-              <p className="font-bold text-[var(--blue-dark)] text-sm mb-1">
-                Idea clave:
-              </p>
-              <p className="text-xs">{selectedArticle.keyTakeaway}</p>
-            </div>
-
-            {selectedArticle.sections.map((sec, idx) => (
-              <div key={idx} className="space-y-1">
-                <p className="font-bold text-sm text-[var(--gray-dark)]">
-                  {sec.heading}
-                </p>
-                <p className="text-[var(--gray-semidark)]">{sec.body}</p>
-              </div>
-            ))}
-
-            <button
-              type="button"
-              onClick={() => setSelectedArticle(null)}
-              className="bci-btn-primary w-full mt-2 cursor-pointer"
-            >
-              Entendido
-            </button>
-          </div>
-        </ModalDialog>
-      )}
     </div>
   );
 };

@@ -5,57 +5,88 @@
   --font-family: 'Overpass', Arial, sans-serif;
   --font-bci: var(--font-family);
 
-  /* Tokens de Color Oficiales Bci */
-  --white: #FFFFFF;
-  --bci-white: #FFFFFF;
+  /* Escala tipográfica obligatoria (mínimo absoluto 12px) */
+  --text-title-lg: 34px;
+  --text-title-section: 28px;
+  --text-subtitle: 21px;
+  --text-body: 17px;
+  --text-secondary: 15px;
+  --text-footnote: 13px;
+  --text-micro: 12px;
+
+  /* Superficies y base con separación clara entre fondo y tarjetas */
+  --white-normal: #FFFFFF;
+  --white: var(--white-normal);
+  --bci-white: var(--white-normal);
+  --surface-page: #EDF1F5;
+  --border-card: #CBD5E1;
+  --border-header: #CBD5E1;
+  --shadow-card: 0 2px 6px rgba(15, 23, 42, 0.06);
   --black: rgba(0, 0, 0, 1);
   --black-50: rgba(0, 0, 0, 0.5);
 
-  /* Verde Bci */
-  --green-dark: #28652B;
-  --green-normal: #28892B;
-  --green-80: #53A155;
-  --green-60: #7EB880;
+  /* Verde BciHome (CTA primario / éxito — alto contraste) */
+  --green-dark: #1E6B30;
+  --green-normal: #28A745;
+  --green-80: #238E3B;
+  --green-60: #28A745;
   --green-40: #A9D0AA;
-  --green-20: #D4E7D5;
+  --green-20: #E3F4E6;
 
-  /* Azul Bci */
-  --blue-dark: #1D5699;
+  /* Azul BciHome (Estado Opcional — sólido y saturado) */
+  --blue-dark: #1A56A0;
   --blue-normal: #2772CC;
-  --blue-80: #528ED6;
-  --blue-60: #7DAAE0;
-  --blue-40: #A9C7EB;
-  --blue-20: #D4E3F5;
+  --blue-80: #2264B5;
+  --blue-60: #2772CC;
+  --blue-40: #93BDF0;
+  --blue-20: #E3EFFC;
 
-  /* Rojo Bci */
+  /* Nuevo Naranjo BciHome (#FF8133 — Estado Ideal / acento de marca) */
+  --orange-dark: #C8500A;
+  --orange-normal: #FF8133;
+  --orange-60: #FF8133;
+  --orange-20: #FFF0E5;
+  --bh-orange: var(--orange-normal);
+
+  /* Rojo BciHome (Estado Descartar — sólido y saturado) */
+  --red-dark: #B50914;
   --red-normal: #ED0C19;
-  --red-80: #F13D47;
-  --red-60: #F46D75;
-  --red-40: #F89EA3;
-  --red-20: #FBCED1;
+  --red-80: #D90B17;
+  --red-60: #ED0C19;
+  --red-40: #F5949A;
+  --red-20: #FDE4E6;
 
-  /* Amarillo Bci */
+  /* Amarillo BciHome (ondas / foco accesible) */
   --yellow-normal: #FFE300;
-  --yellow-80: #FFE933;
-  --yellow-60: #FFEE66;
-  --yellow-40: #FFF499;
+  --yellow-80: #E6C700;
+  --yellow-60: #D4B400;
+  --yellow-40: #FFF08A;
   --yellow-20: #FFF9CC;
 
-  /* Gris Bci */
-  --gray-ultradark: #2C3A41;
-  --gray-dark: #37474F;
-  --gray-semidark: #546E7A;
-  --gray-neutral: #BBC5CA;
-  --gray-semilight: #E2E8EA;
-  --gray-light: #F6F7F8;
+  /* Grises de alto contraste (cero textos pasteles/lavados) */
+  --gray-ultradark: #1E293B;
+  --gray-dark: #1E293B;
+  --gray-semidark: #455A64;
+  --gray-normal: #64748B;
+  --gray-neutral: #94A3B8;
+  --gray-semilight: #CBD5E1;
+  --gray-light: #EDF1F5;
 
   /* Transiciones y Sombras Bci */
-  --transition: all 0.3s ease;
-  --shadow-normal: 0px 2px 8px rgba(55, 71, 79, 0.2);
-  --shadow-small: 0px 1px 4px rgba(55, 71, 79, 0.25);
+  --ease-bci: cubic-bezier(0.22, 1, 0.36, 1);
+  --transition: all 0.24s var(--ease-bci);
+  --shadow-normal: 0 2px 8px rgba(15, 23, 42, 0.12);
+  --shadow-small: 0 1px 4px rgba(15, 23, 42, 0.12);
   --border-xs: 0.188rem;
   --border-md: 0.375rem;
   --border-lg: 0.75rem;
+
+  /* Tokens de scrollbar global (transparente, delgado, baja opacidad) */
+  --scrollbar-thumb: rgba(30, 41, 59, 0.22);
+  --scrollbar-thumb-active: rgba(30, 41, 59, 0.36);
+  --scrollbar-thumb-dark: rgba(255, 255, 255, 0.28);
+  --scrollbar-thumb-dark-active: rgba(255, 255, 255, 0.44);
+  --scrollbar-track: transparent;
 }
 
 *,
@@ -65,116 +96,236 @@
 }
 
 html,
+body,
+#root {
+  width: 100%;
+  min-height: 100svh;
+  min-height: 100dvh;
+}
+
+html,
 body {
   margin: 0;
   padding: 0;
   font-family: var(--font-bci);
   color: var(--gray-dark);
-  background-color: #E9EEF2;
+  background-color: #D8E1E8;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   overflow-x: hidden;
 }
 
-@media (max-width: 440px) {
-  html,
+/* Cobertura limpia sin blur de barra de estado en iOS standalone ni franjas oscuras (< 1024px) */
+@media (max-width: 1023px) {
+  html {
+    width: 100%;
+    height: 100%;
+    min-height: 100lvh;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background: #FFFFFF;
+  }
+
   body {
-    background-color: var(--white);
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    min-height: 100lvh;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background: #FFFFFF;
+    overscroll-behavior: none;
+  }
+
+  #root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background: #FFFFFF;
   }
 }
 
 body {
   font-weight: 400;
-  font-size: 1rem;
-  line-height: 1.5;
+  font-size: var(--text-body);
+  line-height: 1.4;
 }
 
 /* ==========================================================================
-   ESCALA TIPOGRÁFICA OFICIAL BCI (Valores Móvil <992px)
-   Nota: :where() previene que los selectores de etiquetas sobreescriban
-   clases de utilidad de Tailwind como text-white.
+   CLASES UTILITARIAS DE ESCALA TIPOGRÁFICA OBLIGATORIA
    ========================================================================== */
-.display-1 {
-  font-size: 4rem; /* 64px */
-  line-height: 1.3;
-  font-weight: 400;
-}
-.display-2 {
-  font-size: 3.25rem; /* 52px */
-  line-height: 1.3;
-  font-weight: 400;
-}
-.display-3 {
-  font-size: 2.625rem; /* 42px */
-  line-height: 1.3;
-  font-weight: 400;
-}
-.display-4 {
-  font-size: 2.125rem; /* 34px */
-  line-height: 1.3;
-  font-weight: 400;
+.bci-title-lg {
+  font-size: var(--text-title-lg);
+  line-height: 1.15;
+  font-weight: 700;
+  letter-spacing: -0.02em;
 }
 
+.bci-title-section {
+  font-size: var(--text-title-section);
+  line-height: 1.2;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+}
+
+.bci-subtitle {
+  font-size: var(--text-subtitle);
+  line-height: 1.25;
+  font-weight: 600;
+}
+
+.bci-body {
+  font-size: var(--text-body);
+  line-height: 1.4;
+}
+
+.bci-secondary {
+  font-size: var(--text-secondary);
+  line-height: 1.4;
+}
+
+.bci-footnote {
+  font-size: var(--text-footnote);
+  line-height: 1.35;
+}
+
+.bci-micro {
+  font-size: var(--text-micro);
+  line-height: 1.25;
+}
+
+/* Tarjeta estándar con contraste nítido frente al fondo #EDF1F5 */
+.bci-card {
+  background-color: var(--white-normal);
+  border: 1px solid var(--border-card);
+  box-shadow: var(--shadow-card);
+}
+
+/* Compatibilidad con clases heredadas */
+.display-4 {
+  font-size: var(--text-title-lg);
+  line-height: 1.15;
+  font-weight: 700;
+}
 .h1 {
-  font-size: 1.875rem; /* 30px */
-  line-height: 1.3;
-  font-weight: 600;
+  font-size: var(--text-title-section);
+  line-height: 1.2;
+  font-weight: 700;
 }
-.h2 {
-  font-size: 1.625rem; /* 26px */
-  line-height: 1.3;
-  font-weight: 600;
-}
+.h2,
 .h3 {
-  font-size: 1.375rem; /* 22px */
-  line-height: 1.3;
+  font-size: var(--text-subtitle);
+  line-height: 1.25;
   font-weight: 600;
 }
-.h4 {
-  font-size: 1.25rem; /* 20px */
-  line-height: 1.3;
-  font-weight: 600;
-}
-.h5 {
-  font-size: 1.125rem; /* 18px */
-  line-height: 1.3;
-  font-weight: 600;
-}
+.h4,
+.h5,
 .h6 {
-  font-size: 1rem; /* 16px */
+  font-size: var(--text-body);
   line-height: 1.3;
-  font-weight: 600;
+  font-weight: 700;
 }
 
 :where(h1, h2, h3, h4, h5, h6) {
-  line-height: 1.3;
-  font-weight: 600;
+  line-height: 1.2;
+  font-weight: 700;
   color: inherit;
 }
-:where(h1) { font-size: 1.875rem; }
-:where(h2) { font-size: 1.625rem; }
-:where(h3) { font-size: 1.375rem; }
-:where(h4) { font-size: 1.25rem; }
-:where(h5) { font-size: 1.125rem; }
-:where(h6) { font-size: 1rem; }
+:where(h1) { font-size: var(--text-title-section); }
+:where(h2) { font-size: var(--text-subtitle); }
+:where(h3) { font-size: var(--text-body); }
 
 .regular-text {
-  font-size: 0.875rem; /* 14px */
-  line-height: 1.5;
+  font-size: var(--text-secondary);
+  line-height: 1.4;
 }
 
 .sub-text,
 .sub-p {
-  font-size: 0.75rem; /* 12px (mínimo garantizado) */
-  line-height: 1.4;
+  font-size: var(--text-footnote);
+  line-height: 1.35;
   color: var(--gray-semidark);
 }
 
 /* ==========================================================================
-   BOTONES BCI (Geometría, Diagramación y Bordes Redondeados)
-   - Diagramación: display: inline-flex, flex-row, nowrap, centrados, gap 8px
-   - Bordes redondeados: 14px según diseño de referencia adjunto
-   - Altura mínima táctil: 48px
+   ANIMACIONES SUTILES ENTRE PANTALLAS, PASOS Y MODALES (220ms–260ms)
+   ========================================================================== */
+@keyframes bci-screen-fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes bci-step-slide-forward {
+  from {
+    opacity: 0;
+    transform: translateX(16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes bci-step-slide-backward {
+  from {
+    opacity: 0;
+    transform: translateX(-16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes bci-sheet-pop-up {
+  from {
+    opacity: 0;
+    transform: translateY(16px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes bci-backdrop-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.bci-screen-enter {
+  animation: bci-screen-fade-up 240ms var(--ease-bci) both;
+}
+
+.bci-step-forward {
+  animation: bci-step-slide-forward 240ms var(--ease-bci) both;
+}
+
+.bci-step-backward {
+  animation: bci-step-slide-backward 240ms var(--ease-bci) both;
+}
+
+.bci-sheet-enter {
+  animation: bci-sheet-pop-up 250ms var(--ease-bci) both;
+}
+
+/* ==========================================================================
+   BOTONES BCI (17px obligatorio, alto contraste, 48px+ táctil)
    ========================================================================== */
 .bci-btn,
 .btn-bci,
@@ -185,13 +336,13 @@ body {
 .bci-btn-secondary-dark,
 .bci-btn-tertiary-light {
   font-family: var(--font-bci);
-  font-size: 16px;
-  line-height: 24px;
-  letter-spacing: -0.02em;
-  font-weight: 600;
+  font-size: var(--text-body);
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+  font-weight: 700;
   min-height: 48px;
   border-radius: 14px !important;
-  padding: 12px 20px;
+  padding: 12px 18px;
   display: inline-flex !important;
   flex-direction: row !important;
   flex-wrap: nowrap !important;
@@ -202,7 +353,7 @@ body {
   white-space: nowrap;
   vertical-align: middle;
   border: 1.5px solid transparent;
-  transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.1s ease, box-shadow 0.15s ease;
+  transition: background-color 0.16s ease, border-color 0.16s ease, transform 0.1s ease, box-shadow 0.16s ease;
   cursor: pointer;
   user-select: none;
   text-decoration: none;
@@ -224,52 +375,38 @@ body {
 .bci-btn-secondary:disabled,
 .bci-btn-login:disabled,
 .bci-btn-tertiary:disabled {
-  opacity: 0.6;
+  opacity: 0.55;
   cursor: not-allowed !important;
   pointer-events: none;
 }
 
-/* Tamaños */
-.bci-btn-sm {
-  min-height: 44px;
-  padding: 8px 16px;
-  font-size: 14px;
-}
-.bci-btn-normal {
-  min-height: 48px;
-  padding: 12px 20px;
-  font-size: 16px;
-}
-.bci-btn-lg {
-  min-height: 52px;
-  padding: 14px 24px;
-  font-size: 16px;
-}
-
-/* 1. Botón Primario (Verde Bci) */
+/* 1. Botón Primario Píldora Verde (#28A745) */
 .bci-btn-primary {
   background-color: var(--green-normal) !important;
-  color: #FFFFFF !important;
+  color: var(--white-normal) !important;
   border-color: var(--green-normal) !important;
+  border-radius: 9999px !important;
+  min-height: 50px;
 }
 .bci-btn-primary:hover:not(:disabled) {
   background-color: var(--green-dark) !important;
   border-color: var(--green-dark) !important;
 }
 .bci-btn-primary:active:not(:disabled) {
-  transform: scale(0.99);
+  transform: scale(0.985);
 }
 .bci-btn-primary:disabled {
-  background-color: var(--gray-semilight) !important;
-  color: var(--gray-neutral) !important;
-  border-color: var(--gray-semilight) !important;
+  background-color: #CBD5E1 !important;
+  color: #455A64 !important;
+  border-color: #CBD5E1 !important;
 }
 
-/* 2. Botón Secundario (Borde y fondo blanco) */
+/* 2. Botón Secundario (alto contraste) */
 .bci-btn-secondary {
   background-color: var(--white) !important;
   color: var(--gray-dark) !important;
-  border: 1.5px solid var(--gray-semilight) !important;
+  border: 1.5px solid var(--border-card) !important;
+  border-radius: 9999px !important;
 }
 .bci-btn-secondary:hover:not(:disabled) {
   border-color: var(--green-normal) !important;
@@ -277,12 +414,7 @@ body {
   color: var(--green-dark) !important;
 }
 .bci-btn-secondary:active:not(:disabled) {
-  transform: scale(0.99);
-}
-.bci-btn-secondary:disabled {
-  background-color: var(--gray-light) !important;
-  color: var(--gray-neutral) !important;
-  border-color: var(--gray-semilight) !important;
+  transform: scale(0.985);
 }
 
 /* 3. Botón Login (Azul Bci) */
@@ -290,89 +422,35 @@ body {
   background-color: var(--blue-normal) !important;
   color: #FFFFFF !important;
   border-color: var(--blue-normal) !important;
+  border-radius: 9999px !important;
 }
 .bci-btn-login:hover:not(:disabled) {
   background-color: var(--blue-dark) !important;
   border-color: var(--blue-dark) !important;
 }
 
-/* 4. Botón Secundario Dark (sobre fondo oscuro) */
-.bci-btn-secondary-dark {
-  background-color: var(--white) !important;
-  color: var(--green-normal) !important;
-  border-color: var(--white) !important;
-}
-.bci-btn-secondary-dark:hover:not(:disabled) {
-  background-color: var(--green-20) !important;
-  color: var(--green-normal) !important;
-  border-color: var(--green-20) !important;
-}
-
-/* 5. Botón Terciario */
-.bci-btn-tertiary {
-  background-color: transparent !important;
-  color: var(--gray-semidark) !important;
-  border-color: var(--gray-neutral) !important;
-}
-.bci-btn-tertiary:hover:not(:disabled) {
-  background-color: var(--gray-light) !important;
-  color: var(--gray-dark) !important;
-}
-
-/* 6. Botón Terciario Light (sobre fondo oscuro) */
-.bci-btn-tertiary-light {
-  background-color: transparent !important;
-  color: #FFFFFF !important;
-  border-color: rgba(255, 255, 255, 0.4) !important;
-}
-.bci-btn-tertiary-light:hover:not(:disabled) {
-  background-color: rgba(255, 255, 255, 0.15) !important;
-}
-
-/* Spinner animado para estado loading de botones */
-.spinner-border {
-  display: inline-block;
-  width: 1rem;
-  height: 1rem;
-  vertical-align: text-bottom;
-  border: 0.15em solid currentColor;
-  border-right-color: transparent;
-  border-radius: 50%;
-  animation: bci-spinner .75s linear infinite;
-}
-.spinner-border-sm {
-  width: 0.875rem;
-  height: 0.875rem;
-  border-width: 0.12em;
-}
-@keyframes bci-spinner {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 /* ==========================================================================
-   INPUTS Y FORMULARIOS BCI
+   INPUTS Y FORMULARIOS BCI (17px obligatorio)
    ========================================================================== */
 .form-control,
 .bci-input {
   display: block;
   width: 100%;
   min-height: 50px;
-  padding: 0.375rem 0.75rem;
+  padding: 0.5rem 0.875rem;
   font-family: var(--font-bci);
-  font-size: 1rem;
-  line-height: 1.5;
-  color: var(--gray-semidark);
+  font-size: var(--text-body);
+  line-height: 1.4;
+  color: var(--gray-dark);
   background-color: var(--white);
-  border: 1px solid var(--gray-neutral);
-  border-radius: 6px;
-  transition: border-color .15s ease-in-out, box-shadow .15s ease-in-out;
+  border: 1.5px solid var(--border-card);
+  border-radius: 12px;
+  transition: border-color 0.15s ease-in-out, box-shadow 0.15s ease-in-out;
 }
 
 .form-control:hover,
 .bci-input:hover {
-  border: 1px solid var(--gray-semidark);
+  border-color: var(--gray-semidark);
 }
 
 .form-control:focus,
@@ -387,43 +465,7 @@ body {
 
 .form-control::placeholder,
 .bci-input::placeholder {
-  color: var(--gray-neutral);
-}
-
-.form-control:disabled,
-.bci-input:disabled {
-  background-color: rgb(230, 230, 230);
-  cursor: not-allowed;
-}
-
-/* Buscador con ícono */
-.inner-search {
-  position: relative;
-  width: 100%;
-}
-.inner-search input {
-  padding-left: 36px;
-}
-
-/* Listas con Check Bci */
-.list-check {
-  margin-bottom: 1rem;
-  padding-left: 1.5rem;
-  list-style: none;
-  position: relative;
-}
-.list-check > li {
-  position: relative;
-  margin-bottom: 0.5rem;
-  padding-left: 0.5rem;
-}
-.list-check > li::before {
-  content: "✓";
-  position: absolute;
-  left: -1.25rem;
-  top: 0;
-  font-weight: 700;
-  color: var(--green-normal);
+  color: var(--gray-normal);
 }
 
 /* Foco accesible universal */
@@ -432,42 +474,341 @@ body {
   box-shadow: 0 0 0px 3px var(--yellow-normal) !important;
 }
 
-/* Reglas nativas para <dialog> modal (Modern Web Guidance) */
+/* ==========================================================================
+   MODALES Y SHEETS NATIVOS (<dialog>) CON ANIMACIÓN SUAVE
+   ========================================================================== */
+/* Modal nativo <dialog>: cobertura edge-to-edge completa (100vw × 100lvh/100dvh) en móvil */
 dialog:modal {
   overscroll-behavior: contain;
+  position: fixed;
+  inset: 0;
   border: none;
   padding: 0;
+  margin: 0;
+  width: 100vw;
+  max-width: 100vw;
+  height: 100dvh;
+  min-height: 100lvh;
+  max-height: 100lvh;
   background: transparent;
-  max-width: 430px;
-  width: 100%;
-  margin: auto auto 0 auto;
+  overflow: hidden;
 }
 
-dialog::backdrop {
+dialog[open]::backdrop {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100lvh;
+  min-height: 100dvh;
+  background: rgba(15, 23, 42, 0.58);
+  backdrop-filter: blur(2px);
+  animation: bci-backdrop-fade 200ms var(--ease-bci) both;
+}
+
+/* Cuando el modal móvil gestiona su propio backdrop edge-to-edge, evitar doble oscurecimiento */
+dialog.bci-sheet-dialog[open]::backdrop {
+  background: transparent;
+  backdrop-filter: none;
+}
+
+dialog[open] [data-dialog-card] {
+  animation: bci-sheet-pop-up 250ms var(--ease-bci) both;
+}
+
+/* Modal a pantalla completa (ej. flujo de depósito estilo Bci + Bci Pass) */
+dialog.bci-fullscreen-dialog:modal {
+  position: fixed;
+  inset: 0;
+  margin: 0;
+  width: 100vw;
+  max-width: 100vw;
+  height: 100dvh;
+  min-height: 100svh;
+  max-height: 100lvh;
+  background: transparent;
   overflow: hidden;
-  overscroll-behavior: contain;
-  background: rgba(55, 71, 79, 0.52);
+}
+
+dialog.bci-fullscreen-dialog[open] > div {
+  animation: bci-sheet-pop-up 250ms var(--ease-bci) both;
+}
+
+/* Marco simulador iPhone solo en pantallas de escritorio (>= 1024px) */
+@media (min-width: 1024px) {
+  dialog.bci-fullscreen-dialog:modal {
+    inset: auto;
+    margin: auto;
+    width: 100%;
+    max-width: 393px;
+    height: 852px;
+    min-height: 0;
+    max-height: 92dvh;
+  }
+}
+
+/* En Modo Web Desktop, todos los modales se centran como diálogos limpios */
+:root[data-viewport-mode="web"] dialog:modal {
+  position: fixed;
+  inset: auto;
+  margin: auto;
+  width: auto;
+  max-width: min(94vw, 960px);
+  height: auto;
+  min-height: 0;
+  max-height: 92dvh;
+  padding: 16px;
+  overflow: visible;
+}
+
+:root[data-viewport-mode="web"] dialog.bci-sheet-dialog[open]::backdrop {
+  background: rgba(15, 23, 42, 0.58);
   backdrop-filter: blur(2px);
 }
 
-.visually-hidden:where(:not(:focus-within, :active)) {
-  position: absolute !important;
-  clip-path: inset(50%) !important;
-  overflow: hidden !important;
-  width: 1px !important;
-  height: 1px !important;
-  margin: -1px !important;
-  padding: 0 !important;
-  border: 0 !important;
-  white-space: nowrap !important;
+:root[data-viewport-mode="web"] dialog.bci-fullscreen-dialog:modal {
+  position: fixed;
+  inset: auto;
+  margin: auto;
+  width: 100%;
+  max-width: 520px;
+  height: auto;
+  min-height: 0;
+  max-height: 88dvh;
+  padding: 16px;
+  overflow: visible;
 }
 
+/* ==========================================================================
+   SCROLLBAR GLOBAL DISCRETO (RESPALDO DOCUMENTO + OVERLAY CUSTOM)
+   ========================================================================== */
+html,
+body,
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+
+@supports not (scrollbar-color: auto) {
+  html,
+  body,
+  * {
+    scrollbar-width: auto;
+  }
+
+  ::-webkit-scrollbar {
+    width: 4px;
+    height: 4px;
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border-radius: 9999px;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: var(--scrollbar-thumb-active);
+  }
+
+  ::-webkit-scrollbar-button {
+    display: none;
+  }
+}
+
+/* Cápsula superpuesta de OverlayScrollArea (sin riel de fondo) */
+.bci-overlay-thumb-light {
+  background-color: var(--scrollbar-thumb);
+}
+.bci-overlay-thumb-light-active {
+  background-color: var(--scrollbar-thumb-active);
+}
+.bci-overlay-thumb-dark {
+  background-color: var(--scrollbar-thumb-dark);
+}
+.bci-overlay-thumb-dark-active {
+  background-color: var(--scrollbar-thumb-dark-active);
+}
+
+@media (prefers-contrast: more) {
+  :root {
+    --scrollbar-thumb: rgba(15, 23, 42, 0.68);
+    --scrollbar-thumb-active: rgba(15, 23, 42, 0.88);
+    --scrollbar-thumb-dark: rgba(255, 255, 255, 0.72);
+    --scrollbar-thumb-dark-active: rgba(255, 255, 255, 0.92);
+  }
+}
+
+/* Utilidad para ocultar scrollbars nativos (OverlayScrollArea + filas horizontales fijas) */
 .no-scrollbar::-webkit-scrollbar {
   display: none;
 }
 .no-scrollbar {
   -ms-overflow-style: none;
-  scrollbar-width: none;
+  scrollbar-width: none !important;
+}
+
+/* ==========================================================================
+   ACORDEÓN NATIVO (<details>) CON TRANSICIÓN SUAVE
+   ========================================================================== */
+.bci-disclosure summary {
+  list-style: none;
+  cursor: pointer;
+}
+.bci-disclosure summary::-webkit-details-marker {
+  display: none;
+}
+.bci-disclosure {
+  overflow: hidden;
+  interpolate-size: allow-keywords;
+}
+.bci-disclosure::details-content {
+  block-size: 0;
+  overflow: clip;
+}
+.bci-disclosure[open]::details-content {
+  block-size: auto;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .bci-disclosure::details-content {
+    transition: block-size, content-visibility, display;
+    transition-duration: 0.24s;
+    transition-timing-function: var(--ease-bci);
+    transition-behavior: allow-discrete;
+  }
+  .bci-disclosure .bci-disclosure-chevron {
+    transition: rotate 0.2s ease;
+  }
+}
+.bci-disclosure[open] .bci-disclosure-chevron {
+  rotate: 180deg;
+}
+
+/* ==========================================================================
+   ESTADOS TÁCTILES DE TARJETAS BCIHOME (ALTO CONTRASTE, SÓLIDOS)
+   ========================================================================== */
+.bci-card-opcional {
+  background-color: var(--blue-normal);
+  color: var(--white-normal);
+  border-color: var(--blue-dark);
+  box-shadow: 0 3px 8px rgba(26, 86, 160, 0.28);
+}
+.bci-card-ideal {
+  background-color: var(--orange-normal);
+  color: var(--white-normal);
+  border-color: var(--orange-dark);
+  box-shadow: 0 3px 8px rgba(200, 80, 10, 0.3);
+}
+.bci-card-descartar {
+  background-color: var(--red-normal);
+  color: var(--white-normal);
+  border-color: var(--red-dark);
+  box-shadow: 0 3px 8px rgba(181, 9, 20, 0.28);
+}
+
+/* ==========================================================================
+   MAPA INTERACTIVO DE SECTORES (GOOGLE MAPS + LEAFLET FALLBACK)
+   ========================================================================== */
+.bci-map-div-icon {
+  background: transparent !important;
+  border: none !important;
+}
+
+.bci-map-sector-pill {
+  transform: translate(-50%, -50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 9999px;
+  border: 1.5px solid #455A64;
+  font-family: var(--font-bci);
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.25);
+  transition: transform 0.14s ease, box-shadow 0.14s ease;
+}
+
+.bci-map-sector-pill:hover {
+  transform: translate(-50%, -50%) scale(1.05);
+  box-shadow: 0 4px 10px rgba(15, 23, 42, 0.34);
+}
+
+.bci-map-sector-name {
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.1;
+}
+
+.bci-map-sector-price {
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.1;
+}
+
+.bci-map-user-pin {
+  transform: translate(-50%, -50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.bci-map-user-dot {
+  width: 13px;
+  height: 13px;
+  border-radius: 9999px;
+  background-color: #28A745;
+  border: 2.5px solid #FFFFFF;
+  box-shadow: 0 0 0 4px rgba(40, 167, 69, 0.3);
+  flex-shrink: 0;
+}
+
+.bci-map-user-label {
+  background: #1E293B;
+  color: #FFFFFF;
+  font-family: var(--font-bci);
+  font-size: 12px;
+  font-weight: 700;
+  padding: 3px 9px;
+  border-radius: 9999px;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.24);
+}
+
+.leaflet-control-zoom a {
+  width: 30px !important;
+  height: 30px !important;
+  line-height: 28px !important;
+  font-size: 16px !important;
+  color: #1E293B !important;
+}
+
+/* Pequeño fade a negro en el borde inferior de las fotografías sobre fondo bg-black */
+.bci-img-fade-bottom {
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    #000000 0%,
+    #000000 82%,
+    rgba(0, 0, 0, 0.55) 92%,
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    #000000 0%,
+    #000000 82%,
+    rgba(0, 0, 0, 0.55) 92%,
+    transparent 100%
+  );
+}
+
+@media (forced-colors: active) {
+  [aria-current="page"] .bci-nav-active-bar {
+    background-color: Highlight !important;
+    forced-color-adjust: none;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

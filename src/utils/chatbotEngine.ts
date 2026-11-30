@@ -1,10 +1,14 @@
 import {
   HousingArchetype,
   PreferenceCategory,
-  PreferencePriority,
+  PreferenceImportance,
   PreferenceTag,
 } from '../types/app';
-import { syncArchetypeFromTags } from './financialEngine';
+import {
+  enforceSingleIdealPropertyType,
+  parsePropertyTypeLabel,
+  syncArchetypeFromTags,
+} from './financialEngine';
 
 export interface ChatbotTurnResult {
   updatedArchetype: HousingArchetype;
@@ -13,9 +17,22 @@ export interface ChatbotTurnResult {
   suggestions: string[];
 }
 
-function detectPriority(textLower: string, defaultPriority: PreferencePriority): PreferencePriority {
+function detectImportance(
+  textLower: string,
+  defaultImportance: PreferenceImportance
+): PreferenceImportance {
   if (
+    textLower.includes('descartar') ||
+    textLower.includes('no quiero') ||
+    textLower.includes('sin ') ||
+    textLower.includes('evitar')
+  ) {
+    return 'descartar';
+  }
+  if (
+    textLower.includes('ideal') ||
     textLower.includes('indispensable') ||
+    textLower.includes('imprescindible') ||
     textLower.includes('obligatorio') ||
     textLower.includes('sí o sí') ||
     textLower.includes('si o si') ||
@@ -23,28 +40,23 @@ function detectPriority(textLower: string, defaultPriority: PreferencePriority):
     textLower.includes('fundamental') ||
     textLower.includes('requisito')
   ) {
-    return 'indispensable';
+    return 'ideal';
   }
   if (
     textLower.includes('opcional') ||
     textLower.includes('extra') ||
     textLower.includes('sería bueno') ||
     textLower.includes('seria bueno') ||
-    textLower.includes('secundario')
-  ) {
-    return 'opcional';
-  }
-  if (
+    textLower.includes('secundario') ||
     textLower.includes('preferible') ||
     textLower.includes('preferencia') ||
     textLower.includes('deseable') ||
     textLower.includes('me gustaría') ||
-    textLower.includes('me gustaria') ||
-    textLower.includes('idealmente')
+    textLower.includes('me gustaria')
   ) {
-    return 'preferible';
+    return 'opcional';
   }
-  return defaultPriority;
+  return defaultImportance;
 }
 
 function upsertTag(
@@ -71,27 +83,38 @@ export function processUserChatMessage(
   let tags = [...currentArchetype.tags];
   const detectedUpdates: string[] = [];
 
-  // 1. Detectar Tipo de Propiedad (exclusivo)
+  // 1. Detectar Tipo de Propiedad (respetando unicidad de vivienda ideal)
   const typePatterns: { keywords: string[]; label: string }[] = [
     { keywords: ['departamento', 'depto', 'dpto'], label: 'Departamento' },
     { keywords: ['casa'], label: 'Casa' },
     { keywords: ['parcela'], label: 'Parcela' },
-    { keywords: ['terreno vacío', 'terreno vacio', 'terreno', 'sitio'], label: 'Terreno vacío' },
+    {
+      keywords: ['terreno vacío', 'terreno vacio', 'terreno', 'sitio'],
+      label: 'Terreno vacío',
+    },
   ];
 
   for (const tp of typePatterns) {
-    if (tp.keywords.some((kw) => new RegExp(`\\b${kw}\\b`, 'i').test(textLower))) {
-      const priority = detectPriority(textLower, 'indispensable');
+    if (
+      tp.keywords.some((kw) => new RegExp(`\\b${kw}\\b`, 'i').test(textLower))
+    ) {
+      const priority = detectImportance(textLower, 'ideal');
+      const pt = parsePropertyTypeLabel(tp.label);
       tags = upsertTag(
         tags,
         {
-          id: `tipo-${tp.label.toLowerCase().replace(/\s+/g, '-')}`,
+          id: `tipo-${pt || tp.label.toLowerCase().replace(/\s+/g, '-')}`,
           label: tp.label,
           category: 'tipo',
           priority,
         },
-        (existing) => existing.category === 'tipo'
+        (existing) =>
+          existing.category === 'tipo' &&
+          parsePropertyTypeLabel(existing.label) === pt
       );
+      if (priority === 'ideal' && pt) {
+        tags = enforceSingleIdealPropertyType(tags, pt);
+      }
       detectedUpdates.push(`Tipo: ${tp.label} (${priority})`);
       break;
     }
@@ -102,14 +125,26 @@ export function processUserChatMessage(
     { keywords: ['ñuñoa', 'nunoa'], label: 'Ñuñoa' },
     { keywords: ['providencia'], label: 'Providencia' },
     { keywords: ['la florida', 'florida'], label: 'La Florida' },
-    { keywords: ['santiago centro', 'santiago', 'centro'], label: 'Santiago Centro' },
+    {
+      keywords: ['santiago centro', 'santiago', 'centro'],
+      label: 'Santiago Centro',
+    },
     { keywords: ['las condes', 'condes'], label: 'Las Condes' },
     { keywords: ['macul'], label: 'Macul' },
     { keywords: ['puente alto'], label: 'Puente Alto' },
     { keywords: ['vitacura'], label: 'Vitacura' },
-    { keywords: ['valparaíso', 'valparaiso', 'viña', 'vina del mar'], label: 'Valparaíso' },
-    { keywords: ['biobío', 'biobio', 'concepción', 'concepcion'], label: 'Biobío' },
-    { keywords: ['región metropolitana', 'region metropolitana'], label: 'Región Metropolitana' },
+    {
+      keywords: ['valparaíso', 'valparaiso', 'viña', 'vina del mar'],
+      label: 'Valparaíso',
+    },
+    {
+      keywords: ['biobío', 'biobio', 'concepción', 'concepcion'],
+      label: 'Biobío',
+    },
+    {
+      keywords: ['región metropolitana', 'region metropolitana'],
+      label: 'Región Metropolitana',
+    },
   ];
 
   const mentionsReplaceLocation =
@@ -120,7 +155,7 @@ export function processUserChatMessage(
 
   for (const loc of knownLocations) {
     if (loc.keywords.some((kw) => textLower.includes(kw))) {
-      const priority = detectPriority(textLower, 'indispensable');
+      const priority = detectImportance(textLower, 'ideal');
       tags = upsertTag(
         tags,
         {
@@ -141,15 +176,28 @@ export function processUserChatMessage(
 
   // 3. Detectar Dormitorios
   const bedroomPatterns: { regex: RegExp; label: string }[] = [
-    { regex: /\b(1|un|uno)\s*(dormitorio|dorm|pieza|habitaci[oó]n)/i, label: '1 dormitorio' },
-    { regex: /\b(2|dos)\s*(dormitorios|dormitorio|dorms|piezas|habitaciones)/i, label: '2 dormitorios' },
-    { regex: /\b(3|tres)\s*(dormitorios|dormitorio|dorms|piezas|habitaciones)/i, label: '3 dormitorios' },
-    { regex: /\b(4|cuatro|5|cinco)\s*(dormitorios|dormitorio|dorms|piezas|habitaciones)/i, label: '4 o más dormitorios' },
+    {
+      regex: /\b(1|un|uno)\s*(dormitorio|dorm|pieza|habitaci[oó]n)/i,
+      label: '1 dormitorio',
+    },
+    {
+      regex: /\b(2|dos)\s*(dormitorios|dormitorio|dorms|piezas|habitaciones)/i,
+      label: '2 dormitorios',
+    },
+    {
+      regex: /\b(3|tres)\s*(dormitorios|dormitorio|dorms|piezas|habitaciones)/i,
+      label: '3 dormitorios',
+    },
+    {
+      regex:
+        /\b(4|cuatro|5|cinco)\s*(dormitorios|dormitorio|dorms|piezas|habitaciones)/i,
+      label: '4 o más dormitorios',
+    },
   ];
 
   for (const bp of bedroomPatterns) {
     if (bp.regex.test(textLower)) {
-      const priority = detectPriority(textLower, 'indispensable');
+      const priority = detectImportance(textLower, 'ideal');
       tags = upsertTag(
         tags,
         {
@@ -174,7 +222,7 @@ export function processUserChatMessage(
 
   for (const btp of bathroomPatterns) {
     if (btp.regex.test(textLower)) {
-      const priority = detectPriority(textLower, 'indispensable');
+      const priority = detectImportance(textLower, 'ideal');
       tags = upsertTag(
         tags,
         {
@@ -195,133 +243,139 @@ export function processUserChatMessage(
     keywords: string[];
     label: string;
     category: PreferenceCategory;
-    defaultPriority: PreferencePriority;
+    defaultImportance: PreferenceImportance;
   }[] = [
     {
       keywords: ['metro', 'estación', 'estacion'],
       label: 'Cerca del metro',
       category: 'conectividad',
-      defaultPriority: 'preferible',
+      defaultImportance: 'opcional',
     },
     {
-      keywords: ['transporte público', 'transporte publico', 'micro', 'locomoción', 'locomocion'],
+      keywords: [
+        'transporte público',
+        'transporte publico',
+        'micro',
+        'locomoción',
+        'locomocion',
+      ],
       label: 'Cerca de transporte público',
       category: 'conectividad',
-      defaultPriority: 'preferible',
+      defaultImportance: 'opcional',
     },
     {
       keywords: ['colegio', 'colegios', 'jardín infantil'],
       label: 'Cerca de colegios',
       category: 'conectividad',
-      defaultPriority: 'preferible',
+      defaultImportance: 'opcional',
     },
     {
       keywords: ['universidad', 'universidades', 'campus'],
       label: 'Cerca de universidades',
       category: 'conectividad',
-      defaultPriority: 'preferible',
+      defaultImportance: 'opcional',
     },
     {
       keywords: ['supermercado', 'supermercados'],
       label: 'Cerca de supermercados',
       category: 'conectividad',
-      defaultPriority: 'preferible',
+      defaultImportance: 'opcional',
     },
     {
       keywords: ['salud', 'clínica', 'clinica', 'hospital', 'cesfam'],
       label: 'Cerca de centros de salud',
       category: 'conectividad',
-      defaultPriority: 'preferible',
+      defaultImportance: 'opcional',
     },
     {
       keywords: ['parque', 'parques', 'plaza'],
       label: 'Cerca de parques',
       category: 'conectividad',
-      defaultPriority: 'preferible',
+      defaultImportance: 'opcional',
     },
     {
       keywords: ['comercio', 'comercial', 'mall', 'tiendas'],
       label: 'Cerca de áreas comerciales',
       category: 'conectividad',
-      defaultPriority: 'opcional',
+      defaultImportance: 'opcional',
     },
     {
       keywords: ['living amplio', 'living grande'],
       label: 'Living amplio',
       category: 'interior',
-      defaultPriority: 'preferible',
+      defaultImportance: 'opcional',
     },
     {
       keywords: ['cocina integrada', 'cocina americana'],
       label: 'Cocina integrada',
       category: 'interior',
-      defaultPriority: 'preferible',
+      defaultImportance: 'opcional',
     },
     {
       keywords: ['cocina independiente', 'cocina cerrada', 'cocina tradicional'],
       label: 'Cocina independiente',
       category: 'interior',
-      defaultPriority: 'preferible',
+      defaultImportance: 'opcional',
     },
     {
       keywords: ['escritorio', 'home office', 'teletrabajo', 'estudio'],
       label: 'Espacio de escritorio',
       category: 'interior',
-      defaultPriority: 'preferible',
+      defaultImportance: 'opcional',
     },
     {
       keywords: ['patio'],
       label: 'Patio',
       category: 'exterior',
-      defaultPriority: 'preferible',
+      defaultImportance: 'opcional',
     },
     {
       keywords: ['terraza', 'balcón', 'balcon'],
       label: 'Terraza',
       category: 'exterior',
-      defaultPriority: 'preferible',
+      defaultImportance: 'opcional',
     },
     {
       keywords: ['jardín', 'jardin'],
       label: 'Jardín',
       category: 'exterior',
-      defaultPriority: 'preferible',
+      defaultImportance: 'opcional',
     },
     {
       keywords: ['piscina'],
       label: 'Piscina',
       category: 'exterior',
-      defaultPriority: 'opcional',
+      defaultImportance: 'opcional',
     },
     {
       keywords: ['quincho', 'parrilla'],
       label: 'Quincho',
       category: 'exterior',
-      defaultPriority: 'opcional',
+      defaultImportance: 'opcional',
     },
     {
       keywords: ['estacionamiento', 'auto', 'cochera'],
       label: 'Estacionamiento',
       category: 'exterior',
-      defaultPriority: 'preferible',
+      defaultImportance: 'opcional',
     },
     {
       keywords: ['bodega'],
       label: 'Bodega',
       category: 'exterior',
-      defaultPriority: 'opcional',
+      defaultImportance: 'opcional',
     },
     {
       keywords: ['áreas verdes', 'areas verdes'],
       label: 'Áreas verdes',
       category: 'exterior',
-      defaultPriority: 'preferible',
+      defaultImportance: 'opcional',
     },
   ];
 
   for (const feat of featureCatalog) {
     if (feat.keywords.some((kw) => textLower.includes(kw))) {
-      const priority = detectPriority(textLower, feat.defaultPriority);
+      const priority = detectImportance(textLower, feat.defaultImportance);
       tags = upsertTag(tags, {
         id: `${feat.category}-${feat.label.toLowerCase().replace(/\s+/g, '-')}`,
         label: feat.label,
@@ -332,17 +386,17 @@ export function processUserChatMessage(
     }
   }
 
-  // Si el usuario responde solo con una prioridad ("es indispensable", "solo una preferencia")
-  // aplicarla a la última etiqueta agregada
   if (
     detectedUpdates.length === 0 &&
     tags.length > 0 &&
-    (textLower.includes('indispensable') ||
+    (textLower.includes('ideal') ||
+      textLower.includes('indispensable') ||
       textLower.includes('preferencia') ||
       textLower.includes('preferible') ||
-      textLower.includes('opcional'))
+      textLower.includes('opcional') ||
+      textLower.includes('descartar'))
   ) {
-    const newPriority = detectPriority(textLower, 'preferible');
+    const newPriority = detectImportance(textLower, 'opcional');
     const lastIdx = tags.length - 1;
     const updatedLast = { ...tags[lastIdx], priority: newPriority };
     tags[lastIdx] = updatedLast;
@@ -359,7 +413,6 @@ export function processUserChatMessage(
     tags
   );
 
-  // Construir respuesta empática y siguiente pregunta progresiva del agente
   let agentReply = '';
   let suggestions: string[] = [];
 
@@ -390,7 +443,7 @@ export function processUserChatMessage(
       ', '
     )} es una gran meta. ¿Cuántos dormitorios necesitas para estar cómodo?`;
     suggestions = [
-      'Necesito 2 dormitorios indispensables',
+      'Necesito 2 dormitorios ideal',
       'Quiero 3 dormitorios',
       '1 dormitorio es suficiente',
     ];
@@ -398,10 +451,10 @@ export function processUserChatMessage(
     updatedArchetype.propertyType !== 'terreno' &&
     !updatedArchetype.bathrooms
   ) {
-    agentReply = `¡Ya tenemos una muy buena base (${updatedArchetype.propertyType} de ${updatedArchetype.bedrooms} dormitorios en ${updatedArchetype.communes[0]})! ¿Te gustaría que tuviera 2 baños? ¿Es algo indispensable o una preferencia?`;
+    agentReply = `¡Ya tenemos una muy buena base (${updatedArchetype.propertyType} de ${updatedArchetype.bedrooms} dormitorios en ${updatedArchetype.communes[0]})! ¿Te gustaría que tuviera 2 baños?`;
     suggestions = [
-      '2 baños es indispensable para mí',
-      '2 baños como preferencia deseable',
+      '2 baños es ideal para mí',
+      '2 baños como opcional',
       'Con 1 baño está bien',
     ];
   } else {
@@ -416,12 +469,12 @@ export function processUserChatMessage(
       suggestions =
         updatedArchetype.propertyType === 'casa'
           ? [
-              'Que el patio sea preferible y tenga estacionamiento',
+              'Que el patio sea opcional y tenga estacionamiento',
               'Cerca de colegios y parques',
               'Ya estoy conforme con mi resumen',
             ]
           : [
-              'Cerca del metro es preferible y con terraza',
+              'Cerca del metro es ideal y con terraza',
               'Que tenga estacionamiento y espacio de escritorio',
               'Ya estoy conforme con mi resumen',
             ];
@@ -429,12 +482,14 @@ export function processUserChatMessage(
       agentReply = `¡Excelente! Actualicé tu arquetipo: ${
         updatedArchetype.propertyType
       } en ${updatedArchetype.communes.join(', ')}${
-        updatedArchetype.bedrooms ? ` con ${updatedArchetype.bedrooms} dormitorios` : ''
+        updatedArchetype.bedrooms
+          ? ` con ${updatedArchetype.bedrooms} dormitorios`
+          : ''
       }. Puedes seguir ajustando detalles aquí o guardar tu arquetipo abajo.`;
       suggestions = [
         'Agregar piscina como opcional',
         'Cambiar a una casa de 3 dormitorios en La Florida',
-        'Que 2 baños sea indispensable',
+        'Descartar piscina',
       ];
     }
   }
@@ -446,4 +501,3 @@ export function processUserChatMessage(
     suggestions,
   };
 }
-

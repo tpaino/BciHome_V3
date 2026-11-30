@@ -1,13 +1,24 @@
-import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
+  ActiveTargetProperty,
   ChatMessage,
   DepositRecord,
   FinancialEvent,
   FinancialMetrics,
+  getDeveloper,
   HousingArchetype,
   MainTab,
   MortgageApplication,
   PreferenceCategory,
+  PreferenceImportance,
   PreferencePriority,
   PreferenceTag,
   PropertyListing,
@@ -16,16 +27,31 @@ import {
   SimulatedMovement,
 } from '../types/app';
 import {
+  getArchetypeHeroImage,
+  MOCK_PROPERTIES,
+} from '../data/mockProperties';
+import {
   computeFinancialMetrics,
+  cyclePreferenceImportance,
+  cyclePropertyTypeInTags,
   DEFAULT_DOWN_PAYMENT_PERCENT,
   DEFAULT_UF_CLP,
   DEFAULT_UNLOCK_THRESHOLD_PERCENT,
+  enforceSingleIdealPropertyType,
   filterAndScoreProperties,
   formatCLP,
+  normalizePreferenceImportance,
+  parsePropertyTypeLabel,
+  PROPERTY_TYPE_LABELS,
+  shouldTriggerUnlockCelebrationOnDeposit,
   syncArchetypeFromTags,
 } from '../utils/financialEngine';
 
-const STORAGE_KEY = 'bci_roadhome_homemarket_v1_state';
+const LEGACY_STORAGE_KEYS = [
+  'bci_roadhome_homemarket_v1_state',
+  'bci_home_v2_state',
+] as const;
+const STORAGE_KEY = 'bci_home_v3_state';
 
 export const INITIAL_SIMULATED_MOVEMENTS: SimulatedMovement[] = [
   {
@@ -54,118 +80,169 @@ export const INITIAL_SIMULATED_MOVEMENTS: SimulatedMovement[] = [
   },
 ];
 
-export const INITIAL_ARCHETYPE_TAGS: PreferenceTag[] = [
-  {
-    id: 'tipo-departamento',
-    label: 'Departamento',
-    category: 'tipo',
-    priority: 'indispensable',
-  },
-  {
-    id: 'ubicacion-región-metropolitana',
-    label: 'Región Metropolitana',
-    category: 'ubicacion',
-    priority: 'indispensable',
-  },
-  {
-    id: 'ubicacion-ñuñoa',
-    label: 'Ñuñoa',
-    category: 'ubicacion',
-    priority: 'indispensable',
-  },
-  {
-    id: 'interior-2-dormitorios',
-    label: '2 dormitorios',
-    category: 'interior',
-    priority: 'indispensable',
-  },
-  {
-    id: 'interior-2-baños',
-    label: '2 baños',
-    category: 'interior',
-    priority: 'indispensable',
-  },
-  {
-    id: 'conectividad-cerca-del-metro',
-    label: 'Cerca del metro',
-    category: 'conectividad',
-    priority: 'preferible',
-  },
-];
+export const INITIAL_ARCHETYPE_TAGS: PreferenceTag[] = [];
 
-export const INITIAL_ARCHETYPE: HousingArchetype = syncArchetypeFromTags(
-  {
-    propertyType: 'departamento',
-    region: 'Región Metropolitana',
-    communes: ['Ñuñoa'],
-    bedrooms: 2,
-    bathrooms: 2,
-    tags: INITIAL_ARCHETYPE_TAGS,
-    targetPropertyId: null,
-    targetPropertyTitle: null,
-    customEstimatedPriceUF: null,
-    isSaved: false,
-  },
-  INITIAL_ARCHETYPE_TAGS
-);
+export const INITIAL_ARCHETYPE: HousingArchetype = {
+  propertyType: null,
+  region: '',
+  communes: [],
+  bedrooms: null,
+  bathrooms: null,
+  tags: [],
+  targetPropertyId: null,
+  targetPropertyTitle: null,
+  customEstimatedPriceUF: null,
+  isSaved: false,
+};
 
 export const INITIAL_CHAT_MESSAGES: ChatMessage[] = [
   {
     id: 'chat-welcome-1',
     sender: 'agent',
-    text: '¡Comencemos! Soy tu asesor virtual de Bci RoadHome. ¿En qué tipo de lugar y comuna te imaginas viviendo?',
+    text: '¡Comencemos! Soy tu asesor virtual de BciHome. ¿En qué tipo de lugar y comuna te imaginas viviendo?',
     timestamp: 'Ahora',
     suggestions: [
       'Me gustaría vivir en Ñuñoa, cerca del metro',
-      'Quiero una casa de 3 dormitorios en La Florida con patio preferible',
-      'Busco un departamento de 2 dormitorios y 2 baños indispensables',
+      'Quiero una casa de 3 dormitorios en La Florida con patio opcional',
+      'Busco un departamento de 2 dormitorios y 2 baños ideal',
     ],
   },
 ];
 
 interface PersistedState {
   isBciConnected: boolean;
+  hasConfiguredMonthlySavings: boolean;
   hasCompletedOnboarding: boolean;
+  hasCompletedInitialArchetype: boolean;
   activeTab: MainTab;
   builderMode: 'choice' | 'chat' | 'tags';
   baseMonthlyIncome: number;
   baseMonthlyExpenses: number;
   baseMonthlySavingCapacity: number;
+  monthlySavingsGoalCLP: number;
   initialSavings: number;
   ufValueCLP: number;
   downPaymentPercentage: number;
   unlockThresholdPercent: number;
   archetype: HousingArchetype;
+  activeTargetProperty: ActiveTargetProperty | null;
   deposits: DepositRecord[];
   events: FinancialEvent[];
   chatMessages: ChatMessage[];
   mortgageApplications: MortgageApplication[];
   favoritePropertyIds: string[];
+  likedPropertyIds: string[];
   hasSeenUnlockCelebration: boolean;
   hasVisitedExplore: boolean;
+  recentLocationSearches: string[];
+  customPreferences: string[];
 }
 
-const DEFAULT_PERSISTED_STATE: PersistedState = {
+export const DEFAULT_PERSISTED_STATE: PersistedState = {
   isBciConnected: false,
+  hasConfiguredMonthlySavings: false,
   hasCompletedOnboarding: false,
+  hasCompletedInitialArchetype: false,
   activeTab: 'inicio',
   builderMode: 'choice',
   baseMonthlyIncome: 2500000,
   baseMonthlyExpenses: 1600000,
   baseMonthlySavingCapacity: 600000,
-  initialSavings: 18000000,
+  monthlySavingsGoalCLP: 600000,
+  initialSavings: 0,
   ufValueCLP: DEFAULT_UF_CLP,
   downPaymentPercentage: DEFAULT_DOWN_PAYMENT_PERCENT,
   unlockThresholdPercent: DEFAULT_UNLOCK_THRESHOLD_PERCENT,
   archetype: INITIAL_ARCHETYPE,
+  activeTargetProperty: null,
   deposits: [],
   events: [],
   chatMessages: INITIAL_CHAT_MESSAGES,
   mortgageApplications: [],
   favoritePropertyIds: [],
+  likedPropertyIds: [],
   hasSeenUnlockCelebration: false,
   hasVisitedExplore: false,
+  recentLocationSearches: [],
+  customPreferences: [],
 };
+
+/**
+ * Migra de forma segura cualquier arquetipo persistido en localStorage
+ * (incluyendo prioridades heredadas: imprescindible/indispensable -> ideal,
+ * me_gustaria/preferible/extra -> opcional).
+ */
+export function migratePersistedArchetype(raw: unknown): HousingArchetype {
+  if (!raw || typeof raw !== 'object') {
+    return INITIAL_ARCHETYPE;
+  }
+  const obj = raw as Omit<Partial<HousingArchetype>, 'tags'> & {
+    tags?: unknown[];
+  };
+  const baseArch: HousingArchetype = {
+    ...INITIAL_ARCHETYPE,
+    ...obj,
+    isSaved: Boolean(obj.isSaved),
+    tags: [],
+  };
+
+  if (Array.isArray(obj.tags) && obj.tags.length > 0) {
+    const migratedTags: PreferenceTag[] = obj.tags
+      .filter(
+        (t): t is Record<string, unknown> =>
+          t !== null &&
+          typeof t === 'object' &&
+          typeof (t as Record<string, unknown>).label === 'string'
+      )
+      .map((t, idx) => ({
+        id:
+          typeof t.id === 'string' && t.id
+            ? t.id
+            : `migrated-${idx}-${String(t.label).toLowerCase().replace(/\s+/g, '-')}`,
+        label: String(t.label),
+        category: (t.category as PreferenceCategory) || 'exterior',
+        priority: normalizePreferenceImportance(t.priority),
+        isCustom: Boolean(t.isCustom),
+      }))
+      .filter((t) => t.priority !== 'none');
+
+    return syncArchetypeFromTags(baseArch, migratedTags);
+  }
+
+  return INITIAL_ARCHETYPE;
+}
+
+/**
+ * Calcula una huella determinista de las preferencias de Hogar ideal del usuario.
+ * Solo cambia cuando cambian tipos de vivienda, dormitorios/baños, ubicaciones o extras del Paso 3
+ * (NO cambia al depositar dinero, registrar imprevistos, dar Me Gusta o cambiar de pestaña).
+ */
+export function computePreferencesSignature(
+  archetype: HousingArchetype
+): string {
+  const normalizedTags = archetype.tags
+    .map((t) => ({
+      category: t.category,
+      label: t.label.trim().toLowerCase(),
+      priority: normalizePreferenceImportance(t.priority),
+    }))
+    .filter((t) => t.priority !== 'none')
+    .map((t) => `${t.category}:${t.label}:${t.priority}`)
+    .sort();
+
+  const communes = [...archetype.communes]
+    .map((c) => c.trim().toLowerCase())
+    .sort();
+
+  return JSON.stringify({
+    propertyType: archetype.propertyType ?? '',
+    region: archetype.region.trim().toLowerCase(),
+    communes,
+    bedrooms: archetype.bedrooms ?? null,
+    bathrooms: archetype.bathrooms ?? null,
+    tags: normalizedTags,
+  });
+}
 
 export interface ToastNotification {
   id: string;
@@ -179,13 +256,19 @@ interface AppContextValue extends PersistedState {
   compatibleProperties: ScoredProperty[];
   toast: ToastNotification | null;
   dismissToast: () => void;
-  showToast: (title: string, message: string, tone?: ToastNotification['tone']) => void;
+  showToast: (
+    title: string,
+    message: string,
+    tone?: ToastNotification['tone']
+  ) => void;
   isCelebrationModalOpen: boolean;
   closeCelebrationModal: () => void;
   openCelebrationModal: () => void;
   goToExploreFromCelebration: () => void;
   markExploreVisited: () => void;
   connectBciAccount: () => void;
+  confirmMonthlySavingsSetup: (amountCLP: number) => void;
+  updateMonthlySavingsGoal: (amountCLP: number) => void;
   setActiveTab: (tab: MainTab) => void;
   setBuilderMode: (mode: 'choice' | 'chat' | 'tags') => void;
   updateArchetypeTags: (tags: PreferenceTag[]) => void;
@@ -205,17 +288,51 @@ interface AppContextValue extends PersistedState {
     category: PreferenceCategory,
     isCustom?: boolean
   ) => void;
+  cyclePropertyTypeState: (type: PropertyType) => void;
+  addRecentLocationSearch: (locationName: string) => void;
+  addCustomPreference: (label: string) => void;
   clearAllTags: () => void;
   changeTagPriority: (tagId: string, priority: PreferencePriority) => void;
   removeTag: (tagId: string) => void;
   setPropertyTypePreference: (type: PropertyType) => void;
   saveArchetypeAsGoal: (customArchetype?: HousingArchetype) => void;
-  addChatMessage: (msg: ChatMessage, updatedArchetype?: HousingArchetype) => void;
+  addChatMessage: (
+    msg: ChatMessage,
+    updatedArchetype?: HousingArchetype
+  ) => void;
   addDeposit: (amountCLP: number, note?: string) => void;
   addFinancialEvent: (event: Omit<FinancialEvent, 'id' | 'createdAt'>) => void;
   removeFinancialEvent: (eventId: string) => void;
-  selectPropertyAsNewGoal: (property: PropertyListing) => void;
+  selectPropertyAsNewGoal: (
+    property: PropertyListing,
+    options?: { navigateToSavings?: boolean }
+  ) => void;
+  clearActiveTargetProperty: () => void;
   toggleFavoriteProperty: (propertyId: string) => void;
+  toggleLikeProperty: (propertyId: string) => void;
+  focusedPropertyId: string | null;
+  setFocusedPropertyId: (propertyId: string | null) => void;
+  openPropertyInHomeMarket: (propertyId: string) => void;
+  /** Estado de sesión persistido para retomar posición exacta en HomeMarket */
+  preferencesSignature: string;
+  homeMarketScrollTop: number;
+  lastViewedPropertyId: string | null;
+  homeMarketDesktopVisibleCount: number;
+  isHomeMarketPreviewOpen: boolean;
+  setIsHomeMarketPreviewOpen: (open: boolean) => void;
+  homeMarketResetSignal: number;
+  getHomeMarketSnapshot: () => {
+    scrollTop: number;
+    lastViewedPropertyId: string | null;
+    desktopVisibleCount: number;
+    signature: string;
+  };
+  saveHomeMarketPosition: (update: {
+    scrollTop?: number;
+    propertyId?: string | null;
+    desktopVisibleCount?: number;
+  }) => void;
+  triggerHomeMarketReset: () => void;
   submitMortgageSimulation: (property: PropertyListing) => MortgageApplication;
   updateSimulationParameters: (params: {
     baseMonthlyIncome?: number;
@@ -242,12 +359,73 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         return {
           ...DEFAULT_PERSISTED_STATE,
           ...parsed,
+          hasConfiguredMonthlySavings:
+            typeof parsed.hasConfiguredMonthlySavings === 'boolean'
+              ? parsed.hasConfiguredMonthlySavings
+              : Boolean(parsed.hasCompletedInitialArchetype || parsed.archetype?.isSaved),
+          monthlySavingsGoalCLP:
+            typeof parsed.monthlySavingsGoalCLP === 'number' &&
+            parsed.monthlySavingsGoalCLP > 0
+              ? parsed.monthlySavingsGoalCLP
+              : typeof parsed.baseMonthlySavingCapacity === 'number' &&
+                parsed.baseMonthlySavingCapacity > 0
+              ? parsed.baseMonthlySavingCapacity
+              : DEFAULT_PERSISTED_STATE.monthlySavingsGoalCLP,
+          hasCompletedInitialArchetype:
+            typeof parsed.hasCompletedInitialArchetype === 'boolean'
+              ? parsed.hasCompletedInitialArchetype
+              : Boolean(parsed.archetype?.isSaved),
+          activeTargetProperty: (() => {
+            if (
+              !parsed.activeTargetProperty ||
+              typeof parsed.activeTargetProperty !== 'object'
+            ) {
+              return null;
+            }
+            const rawTarget = parsed.activeTargetProperty as ActiveTargetProperty;
+            const liveCatalogMatch = MOCK_PROPERTIES.find(
+              (p) => p.id === rawTarget.id
+            );
+            const refreshedImage =
+              liveCatalogMatch?.imageUrl ||
+              liveCatalogMatch?.image ||
+              getArchetypeHeroImage(rawTarget.propertyType);
+            return {
+              ...rawTarget,
+              image: refreshedImage,
+            };
+          })(),
           hasSeenUnlockCelebration: Boolean(parsed.hasSeenUnlockCelebration),
           hasVisitedExplore: Boolean(parsed.hasVisitedExplore),
-          archetype: {
-            ...INITIAL_ARCHETYPE,
-            ...(parsed.archetype || {}),
-          },
+          recentLocationSearches: Array.isArray(parsed.recentLocationSearches)
+            ? parsed.recentLocationSearches
+                .filter((x: unknown): x is string => typeof x === 'string')
+                .slice(0, 5)
+            : [],
+          customPreferences: Array.isArray(parsed.customPreferences)
+            ? parsed.customPreferences.filter(
+                (x: unknown): x is string => typeof x === 'string'
+              )
+            : [],
+          likedPropertyIds: Array.isArray(parsed.likedPropertyIds)
+            ? parsed.likedPropertyIds.filter(
+                (x: unknown): x is string => typeof x === 'string'
+              )
+            : Array.isArray(parsed.favoritePropertyIds)
+            ? parsed.favoritePropertyIds.filter(
+                (x: unknown): x is string => typeof x === 'string'
+              )
+            : [],
+          favoritePropertyIds: Array.isArray(parsed.likedPropertyIds)
+            ? parsed.likedPropertyIds.filter(
+                (x: unknown): x is string => typeof x === 'string'
+              )
+            : Array.isArray(parsed.favoritePropertyIds)
+            ? parsed.favoritePropertyIds.filter(
+                (x: unknown): x is string => typeof x === 'string'
+              )
+            : [],
+          archetype: migratePersistedArchetype(parsed.archetype),
         };
       }
     } catch {
@@ -256,9 +434,105 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     return DEFAULT_PERSISTED_STATE;
   });
 
-  const [toast, setToast] = useState<ToastNotification | null>(null);
+  // Notificaciones flotantes superiores desactivadas por diseño (firma preservada para compatibilidad)
+  const toast: ToastNotification | null = null;
   const [isCelebrationModalOpen, setIsCelebrationModalOpen] = useState(false);
-  const prevUnlockedRef = useRef<boolean>(false);
+  const [focusedPropertyId, setFocusedPropertyId] = useState<string | null>(
+    null
+  );
+
+  // Persistencia de posición en HomeMarket en memoria de sesión (sobrevive al desmontaje al cambiar de pestaña)
+  const preferencesSignature = useMemo(
+    () => computePreferencesSignature(state.archetype),
+    [state.archetype]
+  );
+  const [homeMarketScrollTop, setHomeMarketScrollTop] = useState(0);
+  const [lastViewedPropertyId, setLastViewedPropertyId] = useState<
+    string | null
+  >(null);
+  const [homeMarketDesktopVisibleCount, setHomeMarketDesktopVisibleCount] =
+    useState(24);
+  const [isHomeMarketPreviewOpen, setIsHomeMarketPreviewOpen] = useState(false);
+  const [homeMarketResetSignal, setHomeMarketResetSignal] = useState(0);
+
+  const homeMarketSnapshotRef = useRef<{
+    scrollTop: number;
+    lastViewedPropertyId: string | null;
+    desktopVisibleCount: number;
+    signature: string;
+  }>({
+    scrollTop: 0,
+    lastViewedPropertyId: null,
+    desktopVisibleCount: 24,
+    signature: preferencesSignature,
+  });
+
+  // Caso A de reinicio: si cambian las preferencias del arquetipo, reiniciar posición de HomeMarket a la casa #1
+  useEffect(() => {
+    if (homeMarketSnapshotRef.current.signature !== preferencesSignature) {
+      homeMarketSnapshotRef.current = {
+        scrollTop: 0,
+        lastViewedPropertyId: null,
+        desktopVisibleCount: 24,
+        signature: preferencesSignature,
+      };
+      setHomeMarketScrollTop(0);
+      setLastViewedPropertyId(null);
+      setHomeMarketDesktopVisibleCount(24);
+    }
+  }, [preferencesSignature]);
+
+  const getHomeMarketSnapshot = useCallback(
+    () => ({ ...homeMarketSnapshotRef.current }),
+    []
+  );
+
+  const saveHomeMarketPosition = useCallback(
+    (update: {
+      scrollTop?: number;
+      propertyId?: string | null;
+      desktopVisibleCount?: number;
+    }) => {
+      if (typeof update.scrollTop === 'number' && Number.isFinite(update.scrollTop)) {
+        const safeTop = Math.max(0, Math.round(update.scrollTop));
+        homeMarketSnapshotRef.current.scrollTop = safeTop;
+        setHomeMarketScrollTop((prev) => (prev === safeTop ? prev : safeTop));
+      }
+      if (update.propertyId !== undefined) {
+        homeMarketSnapshotRef.current.lastViewedPropertyId = update.propertyId;
+        setLastViewedPropertyId((prev) =>
+          prev === update.propertyId ? prev : update.propertyId ?? null
+        );
+      }
+      if (
+        typeof update.desktopVisibleCount === 'number' &&
+        update.desktopVisibleCount > 0
+      ) {
+        homeMarketSnapshotRef.current.desktopVisibleCount =
+          update.desktopVisibleCount;
+        setHomeMarketDesktopVisibleCount((prev) =>
+          prev === update.desktopVisibleCount
+            ? prev
+            : update.desktopVisibleCount!
+        );
+      }
+      homeMarketSnapshotRef.current.signature = preferencesSignature;
+    },
+    [preferencesSignature]
+  );
+
+  // Caso B de reinicio: re-presionar el botón HomeMarket estando ya en la pestaña
+  const triggerHomeMarketReset = useCallback(() => {
+    homeMarketSnapshotRef.current = {
+      scrollTop: 0,
+      lastViewedPropertyId: null,
+      desktopVisibleCount: homeMarketSnapshotRef.current.desktopVisibleCount,
+      signature: preferencesSignature,
+    };
+    setHomeMarketScrollTop(0);
+    setLastViewedPropertyId(null);
+    setHomeMarketResetSignal((prev) => prev + 1);
+  }, [preferencesSignature]);
 
   useEffect(() => {
     try {
@@ -269,51 +543,49 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   }, [state]);
 
   const showToast = (
-    title: string,
-    message: string,
-    tone: ToastNotification['tone'] = 'success'
+    _title: string,
+    _message: string,
+    _tone: ToastNotification['tone'] = 'success'
   ) => {
-    const id = `toast-${Date.now()}`;
-    setToast({ id, title, message, tone });
+    // No-op: los popups/toasts superiores están desactivados
   };
 
-  const dismissToast = () => setToast(null);
+  const dismissToast = () => {};
 
   const metrics = useMemo(
     () =>
       computeFinancialMetrics({
         baseMonthlyIncome: state.baseMonthlyIncome,
         baseMonthlyExpenses: state.baseMonthlyExpenses,
-        baseMonthlySavingCapacity: state.baseMonthlySavingCapacity,
+        baseMonthlySavingCapacity: state.monthlySavingsGoalCLP,
         initialSavings: state.initialSavings,
         deposits: state.deposits,
         events: state.events,
         archetype: state.archetype,
+        activeTargetProperty: state.activeTargetProperty,
         ufValueCLP: state.ufValueCLP,
         downPaymentPercentage: state.downPaymentPercentage,
         unlockThresholdPercent: state.unlockThresholdPercent,
+        hasCompletedInitialArchetype: state.hasCompletedInitialArchetype,
       }),
     [
       state.baseMonthlyIncome,
       state.baseMonthlyExpenses,
-      state.baseMonthlySavingCapacity,
+      state.monthlySavingsGoalCLP,
       state.initialSavings,
       state.deposits,
       state.events,
       state.archetype,
+      state.activeTargetProperty,
       state.ufValueCLP,
       state.downPaymentPercentage,
       state.unlockThresholdPercent,
+      state.hasCompletedInitialArchetype,
     ]
   );
 
-  // Detecta el momento en que se desbloquea HomeMarket (transición false -> true)
-  useEffect(() => {
-    if (!prevUnlockedRef.current && metrics.isHomeMarketUnlocked && !state.hasSeenUnlockCelebration) {
-      setIsCelebrationModalOpen(true);
-    }
-    prevUnlockedRef.current = metrics.isHomeMarketUnlocked;
-  }, [metrics.isHomeMarketUnlocked, state.hasSeenUnlockCelebration]);
+  // Nota: `UnlockCelebrationModal` NO se dispara por useEffect al editar el arquetipo;
+  // se activa exclusivamente en `addDeposit` tras un aporte real que cruza el umbral del 85%.
 
   const closeCelebrationModal = () => {
     setIsCelebrationModalOpen(false);
@@ -335,7 +607,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   };
 
   const markExploreVisited = () => {
-    setState((prev) => (prev.hasVisitedExplore ? prev : { ...prev, hasVisitedExplore: true }));
+    setState((prev) =>
+      prev.hasVisitedExplore ? prev : { ...prev, hasVisitedExplore: true }
+    );
   };
 
   const compatibleProperties = useMemo(
@@ -356,9 +630,32 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     }));
     showToast(
       'Conexión Bci completada',
-      'Cargamos tu perfil financiero demostrativo. Ahora definamos tu casa ideal.',
+      'Cargamos tu perfil financiero demostrativo. Ahora definamos tu hogar ideal.',
       'success'
     );
+  };
+
+  const confirmMonthlySavingsSetup = (amountCLP: number) => {
+    if (!Number.isFinite(amountCLP) || amountCLP <= 0) return;
+    const safeAmount = Math.max(1, Math.round(amountCLP));
+    setState((prev) => ({
+      ...prev,
+      monthlySavingsGoalCLP: safeAmount,
+      baseMonthlySavingCapacity: safeAmount,
+      hasConfiguredMonthlySavings: true,
+      activeTab: 'mi-casa',
+    }));
+  };
+
+  const updateMonthlySavingsGoal = (amountCLP: number) => {
+    if (!Number.isFinite(amountCLP) || amountCLP <= 0) return;
+    const safeAmount = Math.max(1, Math.round(amountCLP));
+    setState((prev) => ({
+      ...prev,
+      monthlySavingsGoalCLP: safeAmount,
+      baseMonthlySavingCapacity: safeAmount,
+      hasConfiguredMonthlySavings: true,
+    }));
   };
 
   const setActiveTab = (tab: MainTab) => {
@@ -390,31 +687,93 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   };
 
   const setPropertyTypePreference = (type: PropertyType) => {
-    const labelMap: Record<PropertyType, string> = {
-      departamento: 'Departamento',
-      casa: 'Casa',
-      parcela: 'Parcela',
-      terreno: 'Terreno vacío',
-    };
-    const filtered = state.archetype.tags.filter((t) => t.category !== 'tipo');
-    const nextTags: PreferenceTag[] = [
-      {
-        id: `tipo-${type}`,
-        label: labelMap[type],
-        category: 'tipo',
-        priority: 'indispensable',
-      },
-      ...filtered,
-    ];
+    const withoutThis = state.archetype.tags.filter(
+      (t) => !(t.category === 'tipo' && parsePropertyTypeLabel(t.label) === type)
+    );
+    const nextTags = enforceSingleIdealPropertyType(
+      [
+        {
+          id: `tipo-${type}`,
+          label: PROPERTY_TYPE_LABELS[type],
+          category: 'tipo',
+          priority: 'ideal',
+        },
+        ...withoutThis,
+      ],
+      type
+    );
     updateArchetypeTags(nextTags);
+  };
+
+  const cyclePropertyTypeState = (type: PropertyType) => {
+    const nextTags = cyclePropertyTypeInTags(state.archetype.tags, type);
+    updateArchetypeTags(nextTags);
+  };
+
+  const addRecentLocationSearch = (locationName: string) => {
+    const clean = locationName.trim();
+    if (!clean) return;
+    setState((prev) => {
+      const deduped = prev.recentLocationSearches.filter(
+        (item) => item.toLowerCase() !== clean.toLowerCase()
+      );
+      return {
+        ...prev,
+        recentLocationSearches: [clean, ...deduped].slice(0, 5),
+      };
+    });
+  };
+
+  const addCustomPreference = (label: string) => {
+    const clean = label.trim();
+    if (clean.length < 2) return;
+    setState((prev) => {
+      const existsInCustom = prev.customPreferences.some(
+        (p) => p.toLowerCase() === clean.toLowerCase()
+      );
+      const nextCustom = existsInCustom
+        ? prev.customPreferences
+        : [clean, ...prev.customPreferences];
+
+      const existsInTags = prev.archetype.tags.some(
+        (t) => t.label.toLowerCase() === clean.toLowerCase()
+      );
+      const nextTags: PreferenceTag[] = existsInTags
+        ? prev.archetype.tags
+        : [
+            ...prev.archetype.tags,
+            {
+              id: `custom-${clean.toLowerCase().replace(/\s+/g, '-')}-${Date.now()}`,
+              label: clean,
+              category: 'exterior',
+              priority: 'opcional',
+              isCustom: true,
+            },
+          ];
+
+      return {
+        ...prev,
+        customPreferences: nextCustom,
+        archetype: syncArchetypeFromTags(
+          {
+            ...prev.archetype,
+            targetPropertyId: null,
+            targetPropertyTitle: null,
+            customEstimatedPriceUF: null,
+          },
+          nextTags
+        ),
+      };
+    });
   };
 
   const toggleTag = (
     label: string,
     category: PreferenceCategory,
-    defaultPriority: PreferencePriority = 'preferible',
+    defaultPriority: PreferencePriority = 'opcional',
     isCustom = false
   ) => {
+    const normalized = normalizePreferenceImportance(defaultPriority);
     const existing = state.archetype.tags.find(
       (t) => t.label.toLowerCase() === label.toLowerCase()
     );
@@ -427,10 +786,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
 
     let baseTags = [...state.archetype.tags];
 
-    // Si es tipo de propiedad, dormitorios o baños, reemplazar la etiqueta anterior de ese subgrupo
-    if (category === 'tipo') {
-      baseTags = baseTags.filter((t) => t.category !== 'tipo');
-    } else if (label.toLowerCase().includes('dormitorio')) {
+    if (label.toLowerCase().includes('dormitorio')) {
       baseTags = baseTags.filter(
         (t) => !t.label.toLowerCase().includes('dormitorio')
       );
@@ -438,18 +794,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       baseTags = baseTags.filter((t) => !t.label.toLowerCase().includes('baño'));
     }
 
+    const effectivePriority: PreferenceImportance =
+      normalized === 'none' ? 'opcional' : normalized;
+
     const newTag: PreferenceTag = {
       id: `${category}-${label.toLowerCase().replace(/\s+/g, '-')}-${Date.now()}`,
       label,
       category,
-      priority:
-        category === 'tipo' || category === 'ubicacion'
-          ? 'indispensable'
-          : defaultPriority,
+      priority: effectivePriority,
       isCustom,
     };
 
-    updateArchetypeTags([...baseTags, newTag]);
+    const next = [...baseTags, newTag];
+    if (category === 'tipo' && effectivePriority === 'ideal') {
+      const pt = parsePropertyTypeLabel(label);
+      updateArchetypeTags(
+        pt ? enforceSingleIdealPropertyType(next, pt) : next
+      );
+      return;
+    }
+
+    updateArchetypeTags(next);
   };
 
   const setTagPriority = (
@@ -457,55 +822,91 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     category: PreferenceCategory,
     priority: PreferencePriority
   ) => {
+    const normalized = normalizePreferenceImportance(priority);
     const existing = state.archetype.tags.find(
       (t) => t.label.toLowerCase() === label.toLowerCase()
     );
+
+    if (normalized === 'none') {
+      if (existing) {
+        updateArchetypeTags(
+          state.archetype.tags.filter((t) => t.id !== existing.id)
+        );
+      }
+      return;
+    }
+
+    let next: PreferenceTag[];
     if (existing) {
-      const next = state.archetype.tags.map((t) =>
-        t.id === existing.id ? { ...t, priority } : t
+      next = state.archetype.tags.map((t) =>
+        t.id === existing.id ? { ...t, priority: normalized } : t
       );
-      updateArchetypeTags(next);
     } else {
       const newTag: PreferenceTag = {
         id: `${category}-${label.toLowerCase().replace(/\s+/g, '-')}-${Date.now()}`,
         label,
         category,
-        priority,
+        priority: normalized,
       };
-      updateArchetypeTags([...state.archetype.tags, newTag]);
+      next = [...state.archetype.tags, newTag];
     }
+
+    if (category === 'tipo' && normalized === 'ideal') {
+      const pt = parsePropertyTypeLabel(label);
+      updateArchetypeTags(
+        pt ? enforceSingleIdealPropertyType(next, pt) : next
+      );
+      return;
+    }
+
+    updateArchetypeTags(next);
   };
 
+  /**
+   * Ciclo de 4 toques unificado (progresión ascendente):
+   * 0 (none) -> 1 (descartar, rojo) -> 2 (opcional, azul) -> 3 (ideal, naranjo) -> 0 (none).
+   */
   const cycleTagState = (
     label: string,
     category: PreferenceCategory,
     isCustom = false
   ) => {
+    if (category === 'tipo') {
+      const pt = parsePropertyTypeLabel(label);
+      if (pt) {
+        cyclePropertyTypeState(pt);
+        return;
+      }
+    }
+
     const existing = state.archetype.tags.find(
       (t) => t.label.toLowerCase() === label.toLowerCase()
     );
+    const currentImp: PreferenceImportance = existing
+      ? normalizePreferenceImportance(existing.priority)
+      : 'none';
+    const nextImp = cyclePreferenceImportance(currentImp);
 
-    // Estado 1 (Indispensable en Verde Bci) -> pasa a Estado 2 (Preferible en Azul Bci)
-    if (existing && existing.priority === 'indispensable') {
-      const next = state.archetype.tags.map((t) =>
-        t.id === existing.id ? { ...t, priority: 'preferible' as const } : t
-      );
-      updateArchetypeTags(next);
+    if (nextImp === 'none') {
+      if (existing) {
+        updateArchetypeTags(
+          state.archetype.tags.filter((t) => t.id !== existing.id)
+        );
+      }
       return;
     }
 
-    // Estado 2 (Preferible en Azul Bci / u Opcional) -> pasa a Estado 0 (No seleccionado)
     if (existing) {
-      const next = state.archetype.tags.filter((t) => t.id !== existing.id);
-      updateArchetypeTags(next);
+      updateArchetypeTags(
+        state.archetype.tags.map((t) =>
+          t.id === existing.id ? { ...t, priority: nextImp } : t
+        )
+      );
       return;
     }
 
-    // Estado 0 (No seleccionado) -> pasa a Estado 1 (Indispensable en Verde Bci)
     let baseTags = [...state.archetype.tags];
-    if (category === 'tipo') {
-      baseTags = baseTags.filter((t) => t.category !== 'tipo');
-    } else if (label.toLowerCase().includes('dormitorio')) {
+    if (label.toLowerCase().includes('dormitorio')) {
       baseTags = baseTags.filter(
         (t) => !t.label.toLowerCase().includes('dormitorio')
       );
@@ -517,7 +918,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       id: `${category}-${label.toLowerCase().replace(/\s+/g, '-')}-${Date.now()}`,
       label,
       category,
-      priority: 'indispensable',
+      priority: nextImp,
       isCustom,
     };
 
@@ -529,9 +930,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   };
 
   const changeTagPriority = (tagId: string, priority: PreferencePriority) => {
+    const normalized = normalizePreferenceImportance(priority);
+    if (normalized === 'none') {
+      updateArchetypeTags(state.archetype.tags.filter((t) => t.id !== tagId));
+      return;
+    }
+    const targetTag = state.archetype.tags.find((t) => t.id === tagId);
     const nextTags = state.archetype.tags.map((t) =>
-      t.id === tagId ? { ...t, priority } : t
+      t.id === tagId ? { ...t, priority: normalized } : t
     );
+    if (targetTag?.category === 'tipo' && normalized === 'ideal') {
+      const pt = parsePropertyTypeLabel(targetTag.label);
+      updateArchetypeTags(
+        pt ? enforceSingleIdealPropertyType(nextTags, pt) : nextTags
+      );
+      return;
+    }
     updateArchetypeTags(nextTags);
   };
 
@@ -546,6 +960,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       return {
         ...prev,
         hasCompletedOnboarding: true,
+        hasCompletedInitialArchetype: true,
         activeTab: 'ahorro',
         archetype: {
           ...targetArch,
@@ -554,8 +969,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       };
     });
     showToast(
-      '¡Meta inmobiliaria actualizada!',
-      'RoadHome calculó tu pie estimado y tu ruta de ahorro manteniendo intacto tu ahorro acumulado.',
+      '¡Hogar ideal guardado!',
+      'Calculamos tu pie estimado y tu ruta de ahorro manteniendo intacto tu ahorro acumulado.',
       'success'
     );
   };
@@ -571,10 +986,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     }));
   };
 
-  const addDeposit = (amountCLP: number, note = 'Depósito simulado en Ahorro Vivienda') => {
+  const addDeposit = (
+    amountCLP: number,
+    note = 'Depósito simulado en Ahorro Vivienda'
+  ) => {
     if (!Number.isFinite(amountCLP) || amountCLP <= 0) return;
 
-    const wasUnlocked = metrics.isHomeMarketUnlocked;
+    const previousMetrics = metrics;
     const newRecord: DepositRecord = {
       id: `dep-${Date.now()}`,
       amountCLP: Math.round(amountCLP),
@@ -585,14 +1003,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     const nextMetrics = computeFinancialMetrics({
       baseMonthlyIncome: state.baseMonthlyIncome,
       baseMonthlyExpenses: state.baseMonthlyExpenses,
-      baseMonthlySavingCapacity: state.baseMonthlySavingCapacity,
+      baseMonthlySavingCapacity: state.monthlySavingsGoalCLP,
       initialSavings: state.initialSavings,
       deposits: [newRecord, ...state.deposits],
       events: state.events,
       archetype: state.archetype,
+      activeTargetProperty: state.activeTargetProperty,
       ufValueCLP: state.ufValueCLP,
       downPaymentPercentage: state.downPaymentPercentage,
       unlockThresholdPercent: state.unlockThresholdPercent,
+      hasCompletedInitialArchetype: state.hasCompletedInitialArchetype,
     });
 
     setState((prev) => ({
@@ -600,10 +1020,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       deposits: [newRecord, ...prev.deposits],
     }));
 
-    if (!wasUnlocked && nextMetrics.isHomeMarketUnlocked) {
-      if (!state.hasSeenUnlockCelebration) {
-        setIsCelebrationModalOpen(true);
-      }
+    if (
+      shouldTriggerUnlockCelebrationOnDeposit({
+        hasCompletedInitialArchetype: state.hasCompletedInitialArchetype,
+        hasSeenUnlockCelebration: state.hasSeenUnlockCelebration,
+        previousMetrics,
+        nextMetrics,
+        unlockThresholdPercent: state.unlockThresholdPercent,
+      })
+    ) {
+      setIsCelebrationModalOpen(true);
     } else {
       showToast(
         `¡Excelente! Sumaste ${formatCLP(amountCLP)} a tu ahorro`,
@@ -662,16 +1088,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     );
   };
 
-  const selectPropertyAsNewGoal = (property: PropertyListing) => {
+  const selectPropertyAsNewGoal = (
+    property: PropertyListing,
+    options?: { navigateToSavings?: boolean }
+  ) => {
+    const shouldNavigate = options?.navigateToSavings ?? true;
     setState((prev) => {
-      const labelMap: Record<PropertyType, string> = {
-        departamento: 'Departamento',
-        casa: 'Casa',
-        parcela: 'Parcela',
-        terreno: 'Terreno vacío',
-      };
-
-      // Conservar etiquetas compatibles y actualizar tipo y comuna de la propiedad elegida
       const filteredTags = prev.archetype.tags.filter(
         (t) =>
           t.category !== 'tipo' &&
@@ -683,21 +1105,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       const updatedTags: PreferenceTag[] = [
         {
           id: `tipo-${property.propertyType}`,
-          label: labelMap[property.propertyType],
+          label: PROPERTY_TYPE_LABELS[property.propertyType],
           category: 'tipo',
-          priority: 'indispensable',
+          priority: 'ideal',
         },
         {
           id: `ubicacion-${property.region.toLowerCase().replace(/\s+/g, '-')}`,
           label: property.region,
           category: 'ubicacion',
-          priority: 'indispensable',
+          priority: 'ideal',
         },
         {
           id: `ubicacion-${property.commune.toLowerCase().replace(/\s+/g, '-')}`,
           label: property.commune,
           category: 'ubicacion',
-          priority: 'indispensable',
+          priority: 'ideal',
         },
         ...(property.bedrooms > 0
           ? [
@@ -710,7 +1132,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
                         property.bedrooms === 1 ? 'dormitorio' : 'dormitorios'
                       }`,
                 category: 'interior' as const,
-                priority: 'indispensable' as const,
+                priority: 'ideal' as const,
               },
             ]
           : []),
@@ -725,7 +1147,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
                         property.bathrooms === 1 ? 'baño' : 'baños'
                       }`,
                 category: 'interior' as const,
-                priority: 'indispensable' as const,
+                priority: 'ideal' as const,
               },
             ]
           : []),
@@ -743,32 +1165,82 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         updatedTags
       );
 
+      const dev = getDeveloper(property.developerId);
+      const isFogaesEligible =
+        (property.propertyType === 'departamento' ||
+          property.propertyType === 'casa') &&
+        property.priceUF <= 4500;
+
+      const nextActiveTarget: ActiveTargetProperty = {
+        id: property.id,
+        title: property.title,
+        developerId: property.developerId,
+        developerName: dev.name,
+        commune: property.commune,
+        neighborhood: property.neighborhood,
+        image: property.imageUrl || property.image,
+        propertyType: property.propertyType,
+        priceUF: property.priceUF,
+        downPaymentPercent: property.downPaymentPercent,
+        downPaymentUF: property.downPaymentUF,
+        isFogaesEligible,
+      };
+
       return {
         ...prev,
-        activeTab: 'ahorro',
+        hasCompletedInitialArchetype: true,
+        activeTab: shouldNavigate ? 'ahorro' : prev.activeTab,
         archetype: synced,
+        activeTargetProperty: nextActiveTarget,
       };
     });
 
     showToast(
       'Nueva propiedad objetivo',
-      `"${property.title}" (${property.priceUF.toLocaleString('es-CL')} UF) es ahora tu meta en RoadHome.`,
+      `"${property.title}" (${property.priceUF.toLocaleString('es-CL')} UF) es ahora tu meta en Mi ahorro.`,
       'success'
     );
   };
 
-  const toggleFavoriteProperty = (propertyId: string) => {
+  const clearActiveTargetProperty = () => {
+    setState((prev) => ({
+      ...prev,
+      activeTargetProperty: null,
+      archetype: {
+        ...prev.archetype,
+        targetPropertyId: null,
+        targetPropertyTitle: null,
+        customEstimatedPriceUF: null,
+      },
+    }));
+  };
+
+  const toggleLikeProperty = (propertyId: string) => {
     setState((prev) => {
-      const current = prev.favoritePropertyIds || [];
+      const current = prev.likedPropertyIds || prev.favoritePropertyIds || [];
       const exists = current.includes(propertyId);
       const next = exists
         ? current.filter((id) => id !== propertyId)
-        : [...current, propertyId];
+        : [propertyId, ...current];
       return {
         ...prev,
+        likedPropertyIds: next,
         favoritePropertyIds: next,
       };
     });
+  };
+
+  const toggleFavoriteProperty = (propertyId: string) => {
+    toggleLikeProperty(propertyId);
+  };
+
+  const openPropertyInHomeMarket = (propertyId: string) => {
+    setFocusedPropertyId(propertyId);
+    setState((prev) => ({
+      ...prev,
+      activeTab: 'homemarket',
+      hasVisitedExplore: true,
+    }));
   };
 
   const submitMortgageSimulation = (
@@ -820,6 +1292,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     setState((prev) => ({
       ...prev,
       ...params,
+      ...(typeof params.baseMonthlySavingCapacity === 'number'
+        ? { monthlySavingsGoalCLP: params.baseMonthlySavingCapacity }
+        : {}),
     }));
     showToast(
       'Parámetros actualizados',
@@ -829,11 +1304,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   };
 
   const resetDemo = () => {
-    localStorage.removeItem(STORAGE_KEY);
+    try {
+      for (const legacyKey of LEGACY_STORAGE_KEYS) {
+        localStorage.removeItem(legacyKey);
+      }
+      localStorage.removeItem(STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+    setIsCelebrationModalOpen(false);
+    setFocusedPropertyId(null);
+    setIsHomeMarketPreviewOpen(false);
+    homeMarketSnapshotRef.current = {
+      scrollTop: 0,
+      lastViewedPropertyId: null,
+      desktopVisibleCount: 24,
+      signature: computePreferencesSignature(DEFAULT_PERSISTED_STATE.archetype),
+    };
+    setHomeMarketScrollTop(0);
+    setLastViewedPropertyId(null);
+    setHomeMarketDesktopVisibleCount(24);
     setState(DEFAULT_PERSISTED_STATE);
     showToast(
       'Demostración reiniciada',
-      'Se restauraron los valores iniciales del prototipo ($18.000.000 de ahorro inicial y 4.500 UF).',
+      'Se restauraron los valores iniciales del prototipo ($0 de ahorro inicial).',
       'info'
     );
   };
@@ -853,12 +1347,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         goToExploreFromCelebration,
         markExploreVisited,
         connectBciAccount,
+        confirmMonthlySavingsSetup,
+        updateMonthlySavingsGoal,
         setActiveTab,
         setBuilderMode,
         updateArchetypeTags,
         setTagPriority,
         toggleTag,
         cycleTagState,
+        cyclePropertyTypeState,
+        addRecentLocationSearch,
+        addCustomPreference,
         clearAllTags,
         changeTagPriority,
         removeTag,
@@ -869,7 +1368,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         addFinancialEvent,
         removeFinancialEvent,
         selectPropertyAsNewGoal,
+        clearActiveTargetProperty,
         toggleFavoriteProperty,
+        toggleLikeProperty,
+        focusedPropertyId,
+        setFocusedPropertyId,
+        openPropertyInHomeMarket,
+        preferencesSignature,
+        homeMarketScrollTop,
+        lastViewedPropertyId,
+        homeMarketDesktopVisibleCount,
+        isHomeMarketPreviewOpen,
+        setIsHomeMarketPreviewOpen,
+        homeMarketResetSignal,
+        getHomeMarketSnapshot,
+        saveHomeMarketPosition,
+        triggerHomeMarketReset,
         submitMortgageSimulation,
         updateSimulationParameters,
         resetDemo,
@@ -887,4 +1401,3 @@ export function useApp(): AppContextValue {
   }
   return ctx;
 }
-
